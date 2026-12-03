@@ -176,10 +176,14 @@ def run_once() -> None:
             )
             if not wl and registry.MODE != "off":
                 wl = registry.match_company(contract["contractor"])
-                if wl and registry.MODE == "shadow":
+                if wl and registry.MODE in ("shadow", "notify"):
                     shadow = evaluate_contract(contract, wl)
                     if shadow:
-                        registry.record_shadow_alert(key, "DoD", shadow, wl)
+                        shadow["registry"] = wl
+                        new = registry.record_shadow_alert(key, "DoD", shadow, wl)
+                        if new and registry.MODE == "notify":
+                            alerts_mod.dispatch_dod(shadow)
+                            fired += 1
                     continue
             if not wl:
                 continue
