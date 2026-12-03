@@ -61,6 +61,19 @@ _GENERIC = {
     "SPECTRUM", "PARAGON", "PINNACLE", "ALLIED", "CONTINENTAL", "MIDWEST", "INNOVATIVE",
 }
 _MIN_SINGLE_WORD = 5
+# A one-word listed name ("Parsons", "Amentum") only matches a longer
+# contractor name when the next word reads like a division of it
+# ("Parsons GOVERNMENT Services", "Amentum SERVICES"), not like another
+# business ("Dixie LILY Foods" is not Dixie Group, the carpet maker).
+_DIVISION_WORDS = {
+    "GOVERNMENT", "GOVT", "SERVICES", "SERVICE", "SYSTEMS", "SYSTEM", "TECHNOLOGIES",
+    "TECHNOLOGY", "SOLUTIONS", "FEDERAL", "DEFENSE", "INTERNATIONAL", "MISSION",
+    "AEROSPACE", "US", "USA", "AMERICA", "AMERICAS", "NORTH", "ENGINEERING", "OPERATIONS",
+    "GLOBAL", "ENTERPRISES", "SPACE", "INTEGRATED", "WORLDWIDE", "PUBLIC", "DIGITAL",
+    "CONSTRUCTORS", "NUCLEAR", "ELECTRONICS", "MANUFACTURING", "LABS", "LABORATORIES",
+    "SCIENCES", "RESEARCH", "SUPPORT", "LOGISTICS", "TRAINING", "SECURITY", "CONSULTING",
+    "CYBER", "NATIONAL", "SPECIAL", "ADVANCED",
+}
 
 
 def normalize(name: str) -> str:
@@ -117,7 +130,8 @@ class Registry:
         tokens = core.split()
         for n in range(len(tokens) - 1, 0, -1):     # longest registry name first
             prefix = " ".join(tokens[:n])
-            if n == 1 and (prefix in _GENERIC or len(prefix) < _MIN_SINGLE_WORD):
+            if n == 1 and (prefix in _GENERIC or len(prefix) < _MIN_SINGLE_WORD
+                           or tokens[1] not in _DIVISION_WORDS):
                 break
             if prefix in self.blocked:
                 return None
