@@ -191,6 +191,14 @@ def build_summary(hours: int = 24) -> tuple[str, str]:
                 lines.append(f"      Article: {a.get('article_url','')}")
                 lines.append("")
 
+    # Header covers ALL monitors (the subject built above counted USAspending only).
+    dod_big = sum(1 for a in dod_alerts if (a.get("tier") or "") == "Big Impact")
+    subject = (
+        f"Daily summary -- {big + dod_big} big impact | "
+        f"DoD {len(dod_alerts)} ({dod_big} big), Form 4 {len(f4_alerts)}, "
+        f"8-K {len(sec_alerts)}, USAspending {big + important + regular}  ({now_str})"
+    )
+
     body = "\n".join(lines)
     return subject, body
 
