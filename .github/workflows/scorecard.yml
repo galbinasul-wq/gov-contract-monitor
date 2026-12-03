@@ -1,0 +1,50 @@
+name: Alert Scorecard
+
+# Weekly: how did each stock move after our alerts, versus SPY?
+# Recomputed from the full alert history every time; writes nothing back.
+
+on:
+  schedule:
+    - cron: '23 7 * * 1'  # Mondays 07:23 UTC (~08:23 Berlin in winter)
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  scorecard:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Check out repo
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: 'pip'
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Build and send scorecard
+        env:
+          PYTHONUNBUFFERED: '1'
+          EMAIL_SMTP_HOST: smtp.gmail.com
+          EMAIL_SMTP_PORT: '587'
+          EMAIL_USERNAME: ${{ secrets.EMAIL_USERNAME }}
+          EMAIL_PASSWORD: ${{ secrets.EMAIL_PASSWORD }}
+          EMAIL_TO:       ${{ secrets.EMAIL_TO }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          RESEND_API_KEY: ${{ secrets.RESEND_API_KEY }}
+        run: python scorecard.py --send
+
+      - name: Keep per-alert data
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: scorecard_alerts
+          path: scorecard_alerts.csv
+          if-no-files-found: ignore
