@@ -74,13 +74,14 @@ def all_search_terms() -> List[str]:
 # ---------- Rejection counters (B5) ----------
 # Every candidate that does not become an alert is counted under a reason.
 # If ONE structural reason rejects every candidate of a scan, the pipeline is
-# probably broken (the May-December 2026 silence was 100% "below_min_value"
+# probably broken (the May-December 2026 silence was 100% "zero_amount"
 # because the amount field was missing), so a health alert goes out.
 
 _REJECTED: Counter = Counter()
 _SCAN_ERROR: Optional[str] = None
 # Reasons that can legitimately cover a whole scan on a quiet day.
-_QUIET_DAY_REASONS = {"below_material_threshold", "cap_band_excluded"}
+# (A real scan on 2026-12-03: below_min_value 278, below_material_threshold 33.)
+_QUIET_DAY_REASONS = {"below_material_threshold", "cap_band_excluded", "below_min_value"}
 _MIN_CANDIDATES_FOR_HEALTH_CHECK = 20
 
 
@@ -195,6 +196,10 @@ def _evaluate_bulk_transaction(tx: Dict[str, Any], company: Dict[str, Any]) -> L
     its own federal_action_obligation is compared with the market cap
     directly -- no Award Amount field and no per-award API call needed."""
     tx_amount = float(tx.get("amount") or 0)
+    if tx_amount == 0:
+        # Missing or $0 obligation. Normal for some admin mods, but if EVERY
+        # row is 0 the amount column is not being read (the B2 defect).
+        return _reject("zero_amount")
     # Only positive new obligations (de-obligations are negative; ignore them)
     if tx_amount < CONFIG.min_contract_value:
         return _reject("below_min_value")
