@@ -1,0 +1,54 @@
+name: 8-K Classifier Check
+
+# B11: runs the 8-K contract classifier on the hand-labelled filings in
+# sec_eval_labels.csv, once reading only the cover page (old behaviour) and
+# once with the EX-99 exhibits (current behaviour). Manual only; writes nothing back.
+
+on:
+  workflow_dispatch:
+    inputs:
+      send:
+        description: 'Send the result to Telegram/email'
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  evaluate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      PYTHONUNBUFFERED: '1'
+      SEC_USER_AGENT: ${{ secrets.SEC_USER_AGENT }}
+      TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+      TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+      RESEND_API_KEY: ${{ secrets.RESEND_API_KEY }}
+      EMAIL_TO:       ${{ secrets.EMAIL_TO }}
+    steps:
+      - name: Check out repo
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: 'pip'
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Cover page only (before 2026-12-04)
+        run: python sec_eval.py --primary-only && mv sec_eval_report.txt sec_eval_report_primary.txt
+
+      - name: Cover page + EX-99 exhibits (current)
+        run: python sec_eval.py ${{ inputs.send && '--send' || '' }}
+
+      - name: Keep reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: sec_eval_reports
+          path: sec_eval_report*.txt
+          if-no-files-found: ignore

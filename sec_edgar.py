@@ -124,6 +124,35 @@ def fetch_filing_text(cik: str, accession_number: str, primary_document: str) ->
     return r.text
 
 
+# Exhibits read together with the 8-K cover document. Item 7.01 / 8.01
+# filings usually put the actual news (the press release) in Exhibit 99.1;
+# reading only the cover page misses it.
+_EXHIBIT_RE = re.compile(r"ex-?99", re.IGNORECASE)
+_MAX_EXHIBITS = 2
+
+
+def fetch_filing_texts(cik: str, accession_number: str, primary_document: str,
+                       with_exhibits: bool = True) -> str:
+    """Cover document plus up to two EX-99 exhibits, as one HTML string."""
+    parts = [fetch_filing_text(cik, accession_number, primary_document)]
+    if not with_exhibits:
+        return parts[0]
+    acc = accession_number.replace("-", "")
+    cik_int = int(str(cik).lstrip("0") or "0")
+    try:
+        idx = requests.get(
+            f"https://www.sec.gov/Archives/edgar/data/{cik_int}/{acc}/index.json",
+            headers=DEFAULT_HEADERS, timeout=30).json()
+        names = [i.get("name", "") for i in idx.get("directory", {}).get("item", [])]
+        exhibits = sorted(n for n in names if _EXHIBIT_RE.search(n)
+                          and n.lower().endswith((".htm", ".html", ".txt")))[:_MAX_EXHIBITS]
+        for n in exhibits:
+            parts.append(fetch_filing_text(cik, accession_number, n))
+    except Exception as e:
+        print(f"  [warn] exhibit fetch failed {accession_number}: {e}")
+    return "\n".join(parts)
+
+
 def _strip_html(html_text: str) -> str:
     if _HAVE_BS4:
         try:
@@ -143,6 +172,10 @@ _DOLLAR_RE = re.compile(
 
 
 # --- Classification lexicons ---------------------------------------------
+# Bump on every change to the rules or to what text is read, so evaluation
+# reports (sec_eval.py) can be compared version to version.
+RULES_VERSION = "2026-12-04.2 (cover + EX-99 exhibits)"
+
 
 # Financing / M&A / corporate housekeeping. If the agreement is one of these,
 # it is NOT a customer contract win, no matter how big the dollar figure.
