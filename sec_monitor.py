@@ -17,7 +17,7 @@ from sec_watchlist import WATCHLIST
 from sec_edgar import (
     fetch_ticker_to_cik_map,
     fetch_recent_filings,
-    fetch_filing_text,
+    fetch_filing_texts,
     parse_filing_for_signals,
     filing_url,
 )
@@ -52,7 +52,7 @@ def evaluate_filing(
     is_material_agreement = "1.01" in items
 
     try:
-        text = fetch_filing_text(
+        text = fetch_filing_texts(
             cik, filing["accession_number"], filing["primary_document"]
         )
     except Exception as e:
