@@ -195,6 +195,102 @@ def _parse_dollar(match: re.Match) -> float:
     return val
 
 
+# ---------- What the headline amount actually is (B4) ----------
+#
+# DoD paragraphs lead with one dollar figure, but it is not always money
+# awarded to the named company:
+#   "award"           -- contract value, order or modification amount. Also
+#                        undefinitized actions "not-to-exceed $X" (letter
+#                        contracts / UCAs): the cap of a real production award.
+#   "ceiling"         -- maximum / ceiling / ordering value of an IDIQ, BOA, BPA,
+#                        or a modification that only raises a ceiling.
+#   "multiple_award"  -- one shared pool for several companies
+#                        ("combined $X", "multiple award", "each").
+# Only "award" amounts count toward the % tiers and the $500M Big Ticket
+# rule; for the other two the money obligated at award is used instead.
+
+# Contract TYPES that contain the word "ceiling" but say nothing about the
+# amount ("fixed-ceiling incentive", "ceiling-priced order").
+_CEILING_TYPE_RE = re.compile(r"fixed[- ]ceiling|ceiling[- ]pric(?:e|ed)", re.IGNORECASE)
+_CEILING_RE = re.compile(
+    r"\bceiling\b|\bmaximum\b|ordering value|blanket purchase agreement|\bBPA\b"
+    r"|ordering period|not[- ]to[- ]exceed|\bNTE\b|\bnot to exceed\b",
+    re.IGNORECASE,
+)
+# A "maximum" DLA delivery order for a definite quantity is real money.
+_DEFINITE_ORDER_RE = re.compile(r"(?<!in)definite[- ]quantity|one[- ]time[- ]buy", re.IGNORECASE)
+# Undefinitized actions: "not-to-exceed" is the cap of a real award.
+_UNDEFINITIZED_RE = re.compile(r"undefinitized|letter contract|un-priced|unpriced", re.IGNORECASE)
+_MULTI_AWARD_RE = re.compile(
+    r"multiple[- ]award|\bcombined\b|\bshared\b|\beach\b|added as an awardee",
+    re.IGNORECASE,
+)
+_OPTIONS_RE = re.compile(
+    r"(?:would|will)\s+bring\s+the\s+(?:total\s+)?cumulative\s+(?:face\s+)?value[^$]{0,80}"
+    r"(\$\s?[\d,]+(?:\.\d+)?\s?(?:billion|million|thousand)?)",
+    re.IGNORECASE,
+)
+_SENTENCE_SPLIT_RE = re.compile(r"(?<=[.;])\s+(?=[A-Z])")
+
+
+def _headline_text(paragraph: str, headline: re.Match) -> str:
+    """First sentence of the paragraph plus the sentence holding the headline $."""
+    sentences = _SENTENCE_SPLIT_RE.split(paragraph)
+    first = sentences[0] if sentences else paragraph
+    pos, own = 0, first
+    for s in sentences:
+        if pos <= headline.start() < pos + len(s) + 1:
+            own = s
+            break
+        pos += len(s) + 1
+    return first if own == first else f"{first} {own}"
+
+
+def classify_amount(paragraph: str, headline: Optional[re.Match]) -> str:
+    """Return 'award', 'ceiling' or 'multiple_award' for the headline amount."""
+    if headline is None:
+        return "award"
+    text = _headline_text(paragraph, headline)
+    # Several companies listed before "awarded" = one shared pool.
+    before_awarded = re.split(r"\bawarded\b", paragraph, maxsplit=1, flags=re.IGNORECASE)[0]
+    if _MULTI_AWARD_RE.search(text) or before_awarded.count(";") >= 1:
+        return "multiple_award"
+    clean = _CEILING_TYPE_RE.sub(" ", text)
+    if _CEILING_RE.search(clean):
+        if _UNDEFINITIZED_RE.search(clean) and not re.search(
+                r"\bceiling\b|\bmaximum\b|ordering value|ordering period", clean, re.IGNORECASE):
+            return "award"          # NTE cap of an undefinitized award
+        if re.search(r"\bmaximum\b", clean, re.IGNORECASE) and _DEFINITE_ORDER_RE.search(clean) \
+                and not re.search(r"\bceiling\b", clean, re.IGNORECASE):
+            return "award"          # DLA "maximum" definite-quantity order
+        return "ceiling"
+    return "award"
+
+
+def extract_obligated(paragraph: str) -> Optional[float]:
+    """Money obligated at award, summed over the funding lines of the first
+    sentence that says "obligated". 0.0 for "No funds will be obligated";
+    None when the paragraph doesn't say."""
+    for s in _SENTENCE_SPLIT_RE.split(paragraph):
+        low = s.lower()
+        idx = low.find("obligated")
+        if idx < 0:
+            continue
+        if re.search(r"\bno funds\b|\bnone\b.*obligated", low[:idx + 9]):
+            return 0.0
+        total = sum(_parse_dollar(m) for m in _DOLLAR_RE.finditer(s[:idx]))
+        return total if total > 0 else None
+    return None
+
+
+def extract_options_value(paragraph: str) -> Optional[float]:
+    m = _OPTIONS_RE.search(paragraph)
+    if not m:
+        return None
+    inner = _DOLLAR_RE.search(m.group(1))
+    return _parse_dollar(inner) if inner else None
+
+
 def _extract_contractor(paragraph: str) -> str:
     """Best-effort contractor name = text up to the first comma.
 
@@ -253,7 +349,10 @@ def parse_dod_article(html_text: str, article_url: str) -> List[Dict[str, Any]]:
         contracts.append({
             "service": current_service,
             "contractor": contractor,
-            "amount": amount,
+            "amount": amount,                       # headline figure, as announced
+            "amount_type": classify_amount(p, dollar_match),
+            "obligated_amount": extract_obligated(p),
+            "options_value": extract_options_value(p),
             "contract_id": contract_id,
             "award_date": award_date,
             "description": p[:1200],
