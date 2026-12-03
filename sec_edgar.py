@@ -132,8 +132,13 @@ _MAX_EXHIBITS = 2
 
 
 def fetch_filing_texts(cik: str, accession_number: str, primary_document: str,
-                       with_exhibits: bool = True) -> str:
-    """Cover document plus up to two EX-99 exhibits, as one HTML string."""
+                       with_exhibits: bool = False) -> str:
+    """Cover document, plus up to two EX-99 exhibits when with_exhibits=True.
+
+    The live monitor reads the cover page only: on the labelled set (B11,
+    2026-12-04) adding exhibits caught no extra contract wins and added five
+    false alarms (merger press releases, financial statements).
+    """
     parts = [fetch_filing_text(cik, accession_number, primary_document)]
     if not with_exhibits:
         return parts[0]
@@ -174,7 +179,7 @@ _DOLLAR_RE = re.compile(
 # --- Classification lexicons ---------------------------------------------
 # Bump on every change to the rules or to what text is read, so evaluation
 # reports (sec_eval.py) can be compared version to version.
-RULES_VERSION = "2026-12-04.2 (cover + EX-99 exhibits)"
+RULES_VERSION = "2026-12-04.3 (cover page; receivables financing vetoed)"
 
 
 # Financing / M&A / corporate housekeeping. If the agreement is one of these,
@@ -195,6 +200,7 @@ NEGATIVE_TERMS = [
     "guaranty agreement", "pledge agreement", "deposit agreement",
     "exchange agreement", "tax receivable agreement", "warrant agreement",
     "rights agreement", "standby equity", "purchase and sale agreement",
+    "receivables purchase agreement", "receivables financing", "securitization facility",
 ]
 
 # Strong customer / supply / production contract signals.

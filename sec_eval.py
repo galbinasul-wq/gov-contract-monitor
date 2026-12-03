@@ -10,8 +10,8 @@ contract or order that an investor could treat as a contract win;
 0 = anything else (earnings, financing, M&A, leadership, guidance, ...).
 
 Usage:
-    python sec_eval.py                    # cover page + EX-99 exhibits (live rules)
-    python sec_eval.py --primary-only     # what the bot read before 2026-12-04
+    python sec_eval.py                    # cover page only (what the live bot reads)
+    python sec_eval.py --with-exhibits    # cover page + EX-99 exhibits, for comparison
     python sec_eval.py --send             # also deliver the report
 """
 from __future__ import annotations
@@ -90,12 +90,12 @@ def report(res: Dict[str, Any], n: int, with_exhibits: bool) -> tuple:
 
 def main() -> None:
     p = argparse.ArgumentParser()
-    p.add_argument("--primary-only", action="store_true")
+    p.add_argument("--with-exhibits", action="store_true")
     p.add_argument("--send", action="store_true")
     args = p.parse_args()
     rows = load_labels()
-    res = evaluate(rows, with_exhibits=not args.primary_only)
-    subject, body = report(res, len(rows), not args.primary_only)
+    res = evaluate(rows, with_exhibits=args.with_exhibits)
+    subject, body = report(res, len(rows), args.with_exhibits)
     print(subject)
     print(body)
     with open("sec_eval_report.txt", "w", encoding="utf-8") as f:
