@@ -147,6 +147,7 @@ def run_once() -> None:
     except Exception as e:
         print(f"  [error] could not fetch DoD RSS feed: {e}")
         record_dod_scan(0, 0, 0)
+        alerts_mod.send_health_alert("DoD", f"Could not fetch the war.gov RSS feed: {str(e)[:300]}")
         return
 
     print(f"  [progress] {len(articles)} daily-roundup article(s) in feed")
@@ -189,6 +190,13 @@ def run_once() -> None:
         f"  -> {len(articles)} articles, {contracts_seen} contracts seen, "
         f"{matched} matched watchlist, {fired} alerts fired"
     )
+    # B5: articles listed but not one contract parsed = fetch or parser broken.
+    if articles and contracts_seen == 0:
+        alerts_mod.send_health_alert(
+            "DoD",
+            f"{len(articles)} daily articles were listed but 0 contracts were parsed "
+            "(war.gov and Wayback both failed, or the page layout changed).",
+        )
 
 
 def main() -> None:

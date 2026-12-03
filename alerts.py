@@ -106,6 +106,20 @@ def _deliver(subject: str, body: str) -> None:
     print(f"::error::Alert reached no channel: {subject}")
 
 
+def send_health_alert(source: str, problem: str) -> None:
+    """B5: a pipeline that runs but cannot produce alerts must say so loudly,
+    instead of looking like a quiet week."""
+    subject = f"⚠️ [HEALTH] {source}: pipeline check failed"
+    body = (
+        f"{problem}\n\n"
+        "The run finished, but this pattern usually means a broken input or a "
+        "code bug, not a quiet market. Check the latest workflow log in GitHub Actions."
+    )
+    print(f"::warning::[health] {source}: {problem}")
+    if _channels_configured():
+        _deliver(subject, body)
+
+
 def exit_if_undelivered() -> None:
     """Call at the end of a run. Fails the workflow if any alert reached no
     channel, so the state commit is skipped and the next run retries it."""
