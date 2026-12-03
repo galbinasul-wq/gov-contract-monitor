@@ -376,8 +376,11 @@ def run_once() -> None:
         scanned += 1
         for alert in evaluate_award(award, days_back=CONFIG.lookback_days):
             key = _dedup_key(alert)
-            if alert.get("registry") and registry.MODE == "shadow":
-                registry.record_shadow_alert(key, "USAspending", alert, alert["registry"])
+            if alert.get("registry") and registry.MODE in ("shadow", "notify"):
+                new = registry.record_shadow_alert(key, "USAspending", alert, alert["registry"])
+                if new and registry.MODE == "notify":
+                    alerts_mod.dispatch(alert)
+                    fired += 1
                 continue
             if is_seen(key):
                 continue

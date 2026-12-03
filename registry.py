@@ -15,10 +15,11 @@ Matching, most reliable first:
      -> "Parsons Corp"). One generic word ("American", "General") never counts.
 Overrides (registry_overrides.json) block or force a mapping.
 
-Modes (env REGISTRY_MODE): off | shadow (default) | on.
+Modes (env REGISTRY_MODE): off | shadow (default) | notify | on.
   shadow: registry matches are evaluated and stored as shadow alerts, never
-          sent; the Monday review lists them so wrong mappings are caught
-          before anything goes live.
+          sent; the Monday review lists them so wrong mappings are caught.
+  notify: same, AND each new one is sent, marked "NEW COMPANY -- not yet
+          verified". Kept apart from watchlist alerts in the scorecard.
 """
 from __future__ import annotations
 
@@ -230,7 +231,8 @@ def match_company(*names: str) -> Optional[Dict[str, Any]]:
     return None
 
 
-def record_shadow_alert(key: str, source: str, alert: Dict[str, Any], entry: Dict[str, Any]) -> None:
+def record_shadow_alert(key: str, source: str, alert: Dict[str, Any], entry: Dict[str, Any]) -> bool:
+    """Store a registry alert; True if it is new (not recorded in an earlier run)."""
     with _db() as con:
         cur = con.execute(
             "INSERT OR IGNORE INTO registry_shadow_alerts VALUES (?,?,?,?,?,?,?,?,?,?,?)",
@@ -239,10 +241,11 @@ def record_shadow_alert(key: str, source: str, alert: Dict[str, Any], entry: Dic
              float(alert.get("modification_amount") or alert.get("amount") or 0),
              float(alert.get("ratio_pct") or 0), (alert.get("description") or "")[:500]))
     if cur.rowcount == 0:
-        return                                   # already recorded in an earlier run
+        return False                             # already recorded in an earlier run
     print(f"  [registry-shadow] would alert: {source} [{entry['ticker']}] {entry['name']} "
           f"<- '{entry.get('matched_as','')}' ({entry.get('rule')}) {alert.get('tier')} "
           f"{float(alert.get('ratio_pct') or 0):.2f}%")
+    return True
 
 
 # ---------- Monday review ----------
@@ -259,15 +262,19 @@ def weekly_review(days: int = 7) -> tuple:
             "SELECT name_core, ticker, company, times_seen FROM entity_aliases "
             "WHERE first_seen >= ? ORDER BY times_seen DESC", (since_iso,)).fetchall()
         total_aliases = con.execute("SELECT COUNT(*) FROM entity_aliases").fetchone()[0]
-    lines = [f"Registry mode: {MODE}. Companies outside the curated watchlist, matched through the "
-             f"SEC list of NYSE/Nasdaq/OTC companies. Nothing below was sent as an alert.", ""]
-    lines.append(f"Would-be alerts, last {days} days: {len(shadow)}")
+    sent_note = ("These were sent to you marked NEW COMPANY." if MODE == "notify"
+                 else "None of these were sent as alerts.")
+    lines = ["Companies outside our hand-picked list, recognised automatically from the SEC list "
+             "of all companies on NYSE, Nasdaq and OTC. Please check that each company name below "
+             f"really belongs to the stock it was linked to. {sent_note}", ""]
+    lines.append(f"Alerts for these companies, last {days} days: {len(shadow)}")
     for fired, src, tkr, comp, as_name, rule, tier, amt, ratio in shadow[-25:]:
         lines.append(f"  {fired[:10]} {src:<11} [{tkr}] {comp[:30]}  ${float(amt or 0):,.0f} "
                      f"{float(ratio or 0):.2f}% {tier}")
         lines.append(f"      matched '{as_name[:60]}' ({rule})")
     lines.append("")
-    lines.append(f"New subsidiary -> parent links learned: {len(aliases)} (total {total_aliases})")
+    lines.append(f"New links 'subsidiary name -> listed parent company' learned this week: "
+                 f"{len(aliases)} (total {total_aliases})")
     for core, tkr, comp, n in aliases[:20]:
         lines.append(f"  {core[:45]:<45} -> {tkr} ({(comp or '')[:30]})")
     lines += ["", "A wrong match? Tell Claude the name; it goes into registry_overrides.json."]

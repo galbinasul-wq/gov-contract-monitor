@@ -34,7 +34,7 @@ from zoneinfo import ZoneInfo
 from config import CONFIG
 
 _NY = ZoneInfo("America/New_York")
-_HORIZONS = (1, 5, 20)
+_HORIZONS = (1, 2, 3, 4, 5, 20)
 _MIN_N_FOR_AVERAGE = 5          # fewer measured alerts -> "too few to judge"
 _CSV_PATH = "scorecard_alerts.csv"
 _MONTHS = {m: i for i, m in enumerate(
@@ -76,6 +76,19 @@ def _dod_amount_kind(row: Dict[str, Any]) -> str:
         return "award"
 
 
+def _dod_tier(r: Dict[str, Any], kind: str) -> str:
+    """Today's DoD tier rules applied to stored alerts, so alerts fired before
+    the Big Ticket split (3 Dec 2026) are grouped the same way as new ones."""
+    ratio = float(r.get("ratio_pct") or 0)
+    if ratio >= CONFIG.tier_big_impact_threshold * 100:
+        return "Big Impact"
+    if ratio >= CONFIG.tier_important_threshold * 100:
+        return "Important"
+    if kind == "award" and float(r.get("amount") or 0) >= 500_000_000:
+        return "Big Ticket"
+    return "Regular"
+
+
 def load_alerts(since: datetime, db_path: Optional[str] = None) -> List[Dict[str, Any]]:
     con = sqlite3.connect(db_path or CONFIG.state_db_path)
     con.row_factory = sqlite3.Row
@@ -90,12 +103,15 @@ def load_alerts(since: datetime, db_path: Optional[str] = None) -> List[Dict[str
     for r in rows("SELECT * FROM alert_history"):
         out.append({"source": "USAspending", "ticker": r["ticker"], "company": r["company"],
                     "fired_at": r["fired_at"], "label": r.get("tier") or "",
+                    "tier": r.get("tier") or "Regular",
                     "amount": r.get("modification_amount")})
     for r in rows("SELECT * FROM dod_alert_history"):
         ann = _dod_announce_date(r.get("article_url") or "")
+        kind = _dod_amount_kind(r)
         out.append({"source": "DoD", "ticker": r["ticker"], "company": r["company"],
                     "fired_at": r["fired_at"], "label": r.get("tier") or "",
-                    "amount": r.get("amount"), "kind": _dod_amount_kind(r),
+                    "tier": _dod_tier(r, kind),
+                    "amount": r.get("amount"), "kind": kind,
                     "announced": ann.isoformat() if ann else ""})
     for r in rows("SELECT * FROM sec_alert_history"):
         out.append({"source": "SEC 8-K", "ticker": r["ticker"], "company": r["company"],
@@ -105,6 +121,7 @@ def load_alerts(since: datetime, db_path: Optional[str] = None) -> List[Dict[str
     for r in rows("SELECT * FROM registry_shadow_alerts"):
         out.append({"source": "Registry", "ticker": r["ticker"], "company": r["company"],
                     "fired_at": r["fired_at"], "label": f"{r.get('source','')} {r.get('tier','')}",
+                    "tier": r.get("tier") or "Regular",
                     "amount": r.get("amount")})
     for r in rows("SELECT * FROM form4_alert_history"):
         out.append({"source": "Form 4", "ticker": r["ticker"], "company": r["company"],
@@ -186,68 +203,164 @@ def measure(alerts: List[Dict[str, Any]], closes: Dict[str, Dict[date, float]]) 
             a[f"ret_{h}d"], a[f"spy_{h}d"], a[f"excess_{h}d"] = r, sr, r - sr
 
 
-# ---------- report ----------
+# ---------- report (plain language) ----------
 
-def _stats(group: List[Dict[str, Any]], h: int) -> str:
-    vals = [a[f"excess_{h}d"] for a in group if f"excess_{h}d" in a]
-    if len(vals) < _MIN_N_FOR_AVERAGE:
-        return f"+{h}d: n={len(vals)} (too few)"
-    hit = sum(v > 0 for v in vals) / len(vals) * 100
-    return (f"+{h}d: n={len(vals)}  avg {statistics.mean(vals):+.2f}%  "
-            f"median {statistics.median(vals):+.2f}%  beat SPY {hit:.0f}%")
+_INTRO = (
+    "The question: when the bot sends an alert, does that company's stock then do better "
+    "than the US stock market as a whole?\n"
+    "How it is measured: we take the share price at the last market close before the alert "
+    "and compare the stock's move with the S&P 500 index (the SPY fund) over the next "
+    "trading days. 'Ahead of the market' means the stock rose more, or fell less, than the "
+    "market over the same days. A 'typical alert' is the middle result: half of the alerts "
+    "did better than it, half did worse."
+)
+
+_GROUPS = [
+    ("Federal contract payments (USAspending.gov)",
+     "Payments worth at least 1% of the company's stock market value.",
+     lambda a: a["source"] == "USAspending"),
+    ("Department of War contracts, money awarded",
+     "Daily contract announcements where the company actually won the money.",
+     lambda a: a["source"] == "DoD" and a.get("kind", "award") == "award"),
+    ("Department of War, ceilings and shared pools",
+     "Maximum values or pools shared by several companies; no money won yet.",
+     lambda a: a["source"] == "DoD" and a.get("kind", "award") != "award"),
+    ("New customer contracts announced to the SEC (8-K)",
+     "Companies telling investors about a new contract.",
+     lambda a: a["source"] == "SEC 8-K"),
+    ("Insider buying (Form 4)",
+     "Directors or managers buying their own company's shares.",
+     lambda a: a["source"] == "Form 4"),
+    ("New companies, matched automatically",
+     "Companies outside the hand-picked list; still being verified.",
+     lambda a: a["source"] == "Registry"),
+]
+_MIN_FOR_VERDICT = 20
+
+# Impact levels, biggest first. The overall average mixes small and large
+# contracts; the useful question is whether the BIG ones move the stock.
+_TIERS = [
+    ("Big Impact", "contract worth 4.5% or more of the company's stock market value"),
+    ("Important", "3% to 4.5% of the company's value"),
+    ("Big Ticket", "$500 million or more, but under 3% of the company's value"),
+    ("Regular", "1% to 3% of the company's value, or a hand-picked large company"),
+]
+_TIERED_SOURCES = {"USAspending", "DoD", "Registry"}
+
+
+def _tier_lines(g: List[Dict[str, Any]]) -> List[str]:
+    out = ["  By impact:"]
+    for tier, meaning in _TIERS:
+        t = [a for a in g if a.get("tier") == tier]
+        if not t:
+            continue
+        vals = [a["excess_5d"] for a in t if "excess_5d" in a]
+        if len(vals) < _MIN_N_FOR_AVERAGE:
+            stat = f"only {len(vals)} measured after 5 days"
+        else:
+            beat = round(100 * sum(v > 0 for v in vals) / len(vals))
+            stat = (f"after 5 days ahead of the market in {beat} of every 100; "
+                    f"typical alert {_pts(statistics.median(vals))}, "
+                    f"average {statistics.mean(vals):+.1f} points")
+        out.append(f"   - {tier} ({meaning}): {len(t)} alert{'' if len(t) == 1 else 's'} -- {stat}.")
+    return out
+
+
+def _pts(v: float) -> str:
+    return f"{abs(v):.1f} percentage points {'ahead of' if v >= 0 else 'behind'} the market"
+
+
+def _group_lines(title: str, desc: str, g: List[Dict[str, Any]]) -> List[str]:
+    out = [f"{title}: {len(g)} alerts"]
+    if desc:
+        out.append(f"  ({desc})")
+    if not g:
+        return out
+    for h in (1, 5):
+        vals = [a[f"excess_{h}d"] for a in g if f"excess_{h}d" in a]
+        day = "1 trading day" if h == 1 else f"{h} trading days"
+        if len(vals) < _MIN_N_FOR_AVERAGE:
+            out.append(f"  After {day}: only {len(vals)} measured so far.")
+            continue
+        beat = round(100 * sum(v > 0 for v in vals) / len(vals))
+        out.append(f"  After {day}: ahead of the market in {beat} of every 100 alerts; "
+                   f"typical alert {_pts(statistics.median(vals))}.")
+    vals5 = [a["excess_5d"] for a in g if "excess_5d" in a]
+    if len(vals5) < _MIN_FOR_VERDICT:
+        out.append(f"  Verdict: too early to judge (fewer than {_MIN_FOR_VERDICT} alerts measured).")
+    else:
+        beat = sum(v > 0 for v in vals5) / len(vals5)
+        med = statistics.median(vals5)
+        if beat >= 0.55 and med > 0:
+            out.append("  Verdict: encouraging -- after these alerts the stock more often beat the market.")
+        elif beat <= 0.45 and med < 0:
+            out.append("  Verdict: no edge -- after these alerts the stock more often lagged the market.")
+        else:
+            out.append("  Verdict: unclear so far -- no consistent pattern.")
+    return out
 
 
 def build_report(alerts: List[Dict[str, Any]], since: datetime) -> tuple:
     now = datetime.now(timezone.utc)
-    lines = [f"Excess return vs SPY after each alert, measured from the last US close "
-             f"before the alert. Alerts since {since.date().isoformat()}.", ""]
-
-    groups: List[tuple] = [
-        ("USAspending", lambda a: a["source"] == "USAspending"),
-        ("DoD - money awarded", lambda a: a["source"] == "DoD" and a.get("kind", "award") == "award"),
-        ("DoD - ceiling / shared pool", lambda a: a["source"] == "DoD" and a.get("kind", "award") != "award"),
-        ("SEC 8-K", lambda a: a["source"] == "SEC 8-K"),
-        ("Form 4", lambda a: a["source"] == "Form 4"),
-        ("Registry matches (shadow, not sent)", lambda a: a["source"] == "Registry"),
-    ]
-    for name, pred in groups:
+    measured = sum("excess_1d" in a for a in alerts)
+    lines = [_INTRO, "",
+             f"Alerts since {since.date().isoformat()}: {len(alerts)}, of which {measured} "
+             f"could be measured so far.", ""]
+    for title, desc, pred in _GROUPS:
         g = [a for a in alerts if pred(a)]
-        if not g:
-            lines.append(f"{name}: no alerts")
-            continue
-        unpriced = sum(not a.get("priced") for a in g)
-        lines.append(f"{name}  ({len(g)} alerts" + (f", {unpriced} without price data" if unpriced else "") + ")")
-        for h in (1, 5):
-            lines.append("  " + _stats(g, h))
+        lines += _group_lines(title, desc, g)
+        if g and g[0]["source"] in _TIERED_SOURCES and "ceiling" not in title:
+            lines += _tier_lines(g)
         lines.append("")
-
-    dod_big = [a for a in alerts if a["source"] == "DoD" and a.get("label") in ("Big Impact", "Important")
-               and a.get("kind", "award") == "award"]
-    if dod_big:
-        lines.append("DoD Big Impact + Important (money awarded)")
-        for h in (1, 5):
-            lines.append("  " + _stats(dod_big, h))
-        lines.append("")
-
     lags = [a["lag_days"] for a in alerts if "lag_days" in a]
     if lags:
-        lines.append(f"DoD delay announcement -> alert: median {statistics.median(lags):.0f} days, "
-                     f"max {max(lags)} days")
+        lines.append(f"Speed: a Department of War announcement usually reaches you "
+                     f"{statistics.median(lags):.0f} day(s) after it was published "
+                     f"(slowest: {max(lags)} days).")
         lines.append("")
-
-    recent = [a for a in alerts if a["fired_dt"] >= now - timedelta(days=7)]
-    lines.append(f"Last 7 days ({len(recent)} alerts):")
-    for a in sorted(recent, key=lambda a: a["fired_dt"])[-12:]:
-        r1 = f"{a['excess_1d']:+.1f}%" if "excess_1d" in a else "pending"
-        r5 = f"{a['excess_5d']:+.1f}%" if "excess_5d" in a else "pending"
-        lines.append(f"  {a['fired_dt'].date()} {a['source']:<11} {a['ticker']:<6} "
-                     f"{a.get('label','')[:14]:<14} +1d {r1:>7}  +5d {r5:>7}")
-    lines += ["", "Past reactions are a measurement of this tool, not a forecast or advice. "
-              "Full per-alert data: scorecard_alerts.csv in the workflow run."]
-
-    measured = sum("excess_1d" in a for a in alerts)
-    subject = f"Alert scorecard -- {measured} of {len(alerts)} alerts measured ({now.date().isoformat()})"
+    lines.append("You get a day-by-day follow-up of every recent alert with the daily summary. "
+                 "This measures the tool; it is not investment advice, and past results do not "
+                 "predict future ones.")
+    subject = f"Weekly check: do our alerts come before stock moves? ({now.date().isoformat()})"
     return subject, "\n".join(lines)
+
+
+def build_followup(alerts: List[Dict[str, Any]], days: int = 10) -> tuple:
+    """Day-by-day: how far ahead of / behind the market each recent alert is."""
+    now = datetime.now(timezone.utc)
+    recent = [a for a in alerts if a["fired_dt"] >= now - timedelta(days=days)]
+    lines = ["How the stock moved after each recent alert, compared with the whole US market "
+             "(S&P 500). Each number is percentage points ahead (+) or behind (-) the market, "
+             "counted from the last market close before the alert. Day 1 = the first trading "
+             "day after the alert; '...' = that day has not closed yet.", ""]
+    if not recent:
+        lines.append(f"No alerts in the last {days} days.")
+    for a in sorted(recent, key=lambda a: a["fired_dt"], reverse=True):
+        amt = float(a.get("amount") or 0)
+        amt_s = f"${amt / 1e6:,.0f}M" if amt >= 1e6 else (f"${amt:,.0f}" if amt else "")
+        what = {"DoD": "War Dept. contract", "USAspending": "federal payment",
+                "SEC 8-K": "contract filing", "Form 4": "insider buying",
+                "Registry": "NEW COMPANY (unverified)"}.get(a["source"], a["source"])
+        lines.append(f"{a['company']} ({a['ticker']}) -- {what} {amt_s}, alert {a['fired_dt']:%b %d}")
+        if not a.get("priced"):
+            lines.append("   no price data for this stock")
+            continue
+        cells = [f"day {h}: {a[f'excess_{h}d']:+.1f}" if f"excess_{h}d" in a else f"day {h}: ..."
+                 for h in (1, 2, 3, 4, 5)]
+        lines.append("   " + " | ".join(cells))
+    subject = f"Follow-up: how stocks moved after recent alerts ({now.date().isoformat()})"
+    return subject, "\n".join(lines)
+
+
+def recent_followup(days: int = 10) -> Optional[tuple]:
+    """Used by the daily summary. None if there is nothing to report."""
+    since = datetime.now(timezone.utc) - timedelta(days=days)
+    alerts = load_alerts(since)
+    if not alerts:
+        return None
+    closes = fetch_closes([a["ticker"] for a in alerts], start=since.date() - timedelta(days=10))
+    measure(alerts, closes)
+    return build_followup(alerts, days)
 
 
 def write_csv(alerts: List[Dict[str, Any]], path: str = _CSV_PATH) -> None:

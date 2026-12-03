@@ -92,9 +92,30 @@ def _send_email(subject: str, body: str) -> bool:
     return False
 
 
+def _telegram_chunks(text: str, limit: int = 3900) -> list:
+    """Split a long message on line breaks instead of cutting it off."""
+    chunks, cur = [], ""
+    for line in text.split("\n"):
+        if cur and len(cur) + len(line) + 1 > limit:
+            chunks.append(cur)
+            cur = ""
+        cur = f"{cur}\n{line}" if cur else line[:limit]
+    if cur:
+        chunks.append(cur)
+    n = len(chunks)
+    return [c if i == 0 else f"(part {i + 1}/{n})\n{c}" for i, c in enumerate(chunks)]
+
+
 def _deliver(subject: str, body: str) -> None:
-    """Send to every configured channel; remember it if none succeeded."""
-    tg = _send_telegram(f"{subject}\n\n{body}")
+    """Send to every configured channel; remember it if none succeeded.
+    Long texts go to Telegram as several messages (1 per second)."""
+    import time as _time
+    tg_results = []
+    for i, chunk in enumerate(_telegram_chunks(f"{subject}\n\n{body}")):
+        if i:
+            _time.sleep(1.1)        # Telegram: max 1 message/second per chat
+        tg_results.append(_send_telegram(chunk))
+    tg = bool(tg_results) and all(tg_results)
     em = _send_email(subject, body)
     if tg or em:
         if CONFIG.telegram_bot_token and not tg:
@@ -145,10 +166,22 @@ def _award_url(award_id: str) -> str:
     return f"https://www.usaspending.gov/award/{award_id}"
 
 
+def _registry_note(alert: dict) -> str:
+    """Alerts for companies outside the hand-picked watchlist say so plainly."""
+    r = alert.get("registry")
+    if not r:
+        return ""
+    return (
+        "🔎 NEW COMPANY -- matched automatically, not yet verified\n"
+        f"   '{r.get('matched_as', '')}' was linked to {r.get('name', '')} "
+        f"({r.get('ticker', '')}, {r.get('exchange', '')}). If this link is wrong, say so.\n\n"
+    )
+
+
 def format_message(alert: dict) -> str:
     tier = alert.get("tier") or "Regular"
     emoji = alert.get("tier_emoji") or "🟢"
-    return (
+    return _registry_note(alert) + (
         f"{emoji} {tier.upper()} CONTRACT  [{alert['ticker']}]  {alert['company']}\n"
         f"  Recipient on file:  {alert['recipient_name']}\n"
         f"  Modification date:  {alert['action_date']}   "
@@ -210,7 +243,8 @@ def send_email(alert: dict) -> None:
         emoji = alert.get("tier_emoji") or "🟢"
         msg = EmailMessage()
         msg["Subject"] = (
-            f"{emoji} [{tier}] [{alert['ticker']}] "
+            ("🔎 NEW COMPANY " if alert.get("registry") else "")
+            + f"{emoji} [{tier}] [{alert['ticker']}] "
             f"${alert['modification_amount']:,.0f} new "
             f"({alert['ratio_pct']:.1f}% of market cap)"
         )
@@ -427,7 +461,7 @@ def _format_dod_message(alert: dict) -> str:
     if award_date:
         date_lines += f"  Awarded on:       {award_date}  (per contract text)\n"
 
-    return (
+    return _registry_note(alert) + (
         f"DoD DAILY CONTRACT  {tier_emoji} {tier.upper()}  {tier_note}\n"
         f"  Company:          [{alert['ticker']}]  {alert['company']}\n"
         f"  Announced as:     {alert.get('contractor_as_announced','')}\n"
@@ -473,7 +507,8 @@ def send_dod_email(alert: dict) -> None:
 
         msg = EmailMessage()
         msg["Subject"] = (
-            f"{tier_emoji} [DoD {tier}] [{alert['ticker']}] "
+            ("🔎 NEW COMPANY " if alert.get("registry") else "")
+            + f"{tier_emoji} [DoD {tier}] [{alert['ticker']}] "
             f"{alert['company']}{amt_str}"
         )
         msg["From"] = CONFIG.email_from or CONFIG.email_username
