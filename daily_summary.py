@@ -18,7 +18,7 @@ from state import (
     recent_form4_alerts, recent_form4_scans,
     recent_dod_alerts, recent_dod_scans,
 )
-from alerts import send_summary_email
+from alerts import send_summary_email, exit_if_undelivered
 
 
 def build_summary(hours: int = 24) -> tuple[str, str]:
@@ -205,3 +205,4 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
+    exit_if_undelivered()

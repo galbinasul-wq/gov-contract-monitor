@@ -33,6 +33,16 @@ class Config:
     email_from: str      = os.getenv("EMAIL_FROM", "")      # defaults to email_username
     email_to: str        = os.getenv("EMAIL_TO", "")        # comma-separated for multiple
 
+    # --- Telegram (primary channel). Bot from @BotFather; chat_id from getUpdates ---
+    telegram_bot_token: str = os.getenv("TELEGRAM_BOT_TOKEN", "")
+    telegram_chat_id: str   = os.getenv("TELEGRAM_CHAT_ID", "")
+
+    # --- Resend (email over HTTPS API). When set, replaces Gmail SMTP. ---
+    # Without a verified domain, onboarding@resend.dev can only send to the
+    # address the Resend account was created with -- EMAIL_TO must be that address.
+    resend_api_key: str = os.getenv("RESEND_API_KEY", "")
+    resend_from: str    = os.getenv("RESEND_FROM", "Gov Contract Monitor <onboarding@resend.dev>")
+
     # --- Persistence ---
     state_db_path: str = "monitor_state.db"
     log_file: str = "alerts.jsonl"
