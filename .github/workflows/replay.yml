@@ -1,0 +1,36 @@
+name: USAspending Replay (dry run)
+
+# Re-runs the bulk path over a fixed past window and prints what WOULD have
+# alerted. Writes no state and delivers nothing. Regression check for the
+# USAspending pipeline: 2026-05-20 .. 2026-05-22 must show the Textron alert.
+
+on:
+  workflow_dispatch:
+    inputs:
+      start:
+        description: 'Start date (YYYY-MM-DD)'
+        default: '2026-05-20'
+      end:
+        description: 'End date (YYYY-MM-DD)'
+        default: '2026-05-22'
+  push:
+    branches: ['usaspending-bulk-fix']   # TEMPORARY: removed before merge
+
+permissions:
+  contents: read
+
+jobs:
+  replay:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: 'pip'
+      - run: pip install -r requirements.txt
+      - name: Replay
+        env:
+          PYTHONUNBUFFERED: '1'
+        run: python monitor.py --replay "${{ inputs.start || '2026-05-20' }}" "${{ inputs.end || '2026-05-22' }}"

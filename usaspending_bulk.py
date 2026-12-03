@@ -235,14 +235,14 @@ def download_and_extract(
 _COLUMN_ALIASES: Dict[str, List[str]] = {
     # Award identity
     "Award ID":           ["award_id_piid", "award_id_fain", "award_id_uri"],
-    "generated_internal_id": ["generated_internal_id", "generated_pragmatic_obligations_unique_key"],
+    "generated_internal_id": ["contract_award_unique_key", "assistance_award_unique_key",
+                              "generated_internal_id"],
     # Recipient
     "Recipient Name":     ["recipient_name", "awardee_or_recipient_legal_entity_name"],
     "recipient_uei":      ["recipient_uei", "awardee_or_recipient_uei"],
-    # Award amounts (we want the modification's value, not the cumulative)
-    "amount":             ["federal_action_obligation",
-                            "current_total_value_of_award",
-                            "total_dollars_obligated"],
+    # Award amounts. "amount" is ONLY this transaction's own obligation: falling
+    # back to a cumulative column would turn an empty cell into a fake big mod.
+    "amount":             ["federal_action_obligation"],
     "base_and_all_options_value": ["current_total_value_of_award",
                                    "potential_total_value_of_award"],
     # Dates
@@ -255,10 +255,28 @@ _COLUMN_ALIASES: Dict[str, List[str]] = {
     "Description":        ["transaction_description", "prime_award_base_transaction_description",
                             "award_description"],
     "award_type":         ["award_type", "award_type_code"],
-    # Transaction-level identifier (so we dedup per modification)
-    "transaction_id":     ["modification_number", "transaction_unique_id",
-                            "award_modification_amendment_number"],
+    # Transaction-level identifier (so we dedup per modification). The unique
+    # keys come first: modification_number alone ("0", "P00001") repeats
+    # across awards.
+    "transaction_id":     ["contract_transaction_unique_key",
+                            "assistance_transaction_unique_key",
+                            "transaction_unique_id"],
+    "modification_number": ["modification_number", "award_modification_amendment_number"],
 }
+
+
+def _canonical_tx_id(raw: Dict[str, str]) -> str:
+    """Transaction key in the same form the search API used (CONT_TX_... /
+    ASST_TX_...), so dedup keys and alert_history stay comparable with the
+    alerts fired before the bulk path."""
+    tx = _lookup(raw, "transaction_id")
+    if not tx:
+        return ""
+    if raw.get("contract_transaction_unique_key") and not tx.startswith("CONT_TX_"):
+        return "CONT_TX_" + tx
+    if raw.get("assistance_transaction_unique_key") and not tx.startswith("ASST_TX_"):
+        return "ASST_TX_" + tx
+    return tx
 
 
 def _lookup(row: Dict[str, str], key: str) -> str:
@@ -307,7 +325,8 @@ def iter_csv_transactions(csv_path: str) -> Iterator[Dict[str, Any]]:
                 "Awarding Sub Agency": _lookup(raw, "Awarding Sub Agency"),
                 "Description":      _lookup(raw, "Description"),
                 "award_type":       _lookup(raw, "award_type"),
-                "transaction_id":   _lookup(raw, "transaction_id"),
+                "transaction_id":   _canonical_tx_id(raw),
+                "modification_number": _lookup(raw, "modification_number"),
                 "source":           "usaspending bulk download",
             }
 
@@ -320,6 +339,8 @@ def fetch_recent_contracts_bulk(
     days_back: int,
     min_amount: float = 0.0,
     watchlist_match_terms: Optional[List[str]] = None,
+    start_date=None,
+    end_date=None,
 ) -> Iterator[Dict[str, Any]]:
     """One-shot: submit, wait, download, parse, filter by watchlist terms.
 
@@ -329,9 +350,14 @@ def fetch_recent_contracts_bulk(
     watchlist_match_terms: a flat list of uppercased match-term strings. Any
     transaction whose recipient name contains any of these substrings is
     yielded. If empty/None, every transaction is yielded.
+
+    start_date / end_date (datetime.date) override the days_back window;
+    used by `monitor.py --replay` to re-run a past window.
     """
-    end_date   = datetime.now(timezone.utc).date()
-    start_date = end_date - timedelta(days=days_back)
+    if end_date is None:
+        end_date = datetime.now(timezone.utc).date()
+    if start_date is None:
+        start_date = end_date - timedelta(days=days_back)
     sub = request_bulk_download(
         start_date.isoformat(), end_date.isoformat(), min_amount or None
     )
