@@ -86,6 +86,10 @@ def evaluate_award(award: Dict[str, Any], days_back: int) -> List[Dict[str, Any]
     if not company:
         return []
 
+    if award.get("source") == "usaspending bulk download":
+        # Bulk rows are already single transactions: evaluate the row itself.
+        return _evaluate_bulk_transaction(award, company)
+
     cumulative_amount = float(award.get("Award Amount") or 0)
     if cumulative_amount < CONFIG.min_contract_value:
         # Recent transactions can't exceed the cumulative total, so no point
@@ -151,6 +155,62 @@ def evaluate_award(award: Dict[str, Any], days_back: int) -> List[Dict[str, Any]
     return alerts_out
 
 
+def _evaluate_bulk_transaction(tx: Dict[str, Any], company: Dict[str, Any]) -> List[Dict[str, Any]]:
+    """Bulk-download path. The row IS one transaction (one modification), so
+    its own federal_action_obligation is compared with the market cap
+    directly -- no Award Amount field and no per-award API call needed."""
+    tx_amount = float(tx.get("amount") or 0)
+    # Only positive new obligations (de-obligations are negative; ignore them)
+    if tx_amount < CONFIG.min_contract_value:
+        return []
+
+    market_cap = get_market_cap(company["ticker"])
+    if not market_cap:
+        return []  # try again later
+
+    band = cap_band(market_cap)
+    allowed_bands = set(CONFIG.target_cap_bands)
+    if company.get("include_when_large"):
+        allowed_bands.update({"large", "mega"})
+    if band not in allowed_bands:
+        return []
+
+    if tx_amount < CONFIG.material_ratio_threshold * market_cap:
+        return []
+
+    award_id = tx.get("generated_internal_id") or tx.get("Award ID") or ""
+    if not award_id:
+        return []
+    transaction_id = tx.get("transaction_id") or (
+        f"{award_id}::{tx.get('modification_number') or '-'}::{tx.get('action_date') or '-'}"
+    )
+
+    ratio = tx_amount / market_cap
+    tier_name, tier_emoji = classify_tier(ratio)
+    return [{
+        "ticker": company["ticker"],
+        "company": company["name"],
+        "recipient_name": tx.get("Recipient Name") or "",
+        "modification_amount": tx_amount,
+        "total_award_amount": float(tx.get("base_and_all_options_value") or 0),
+        "market_cap": market_cap,
+        "cap_band": band,
+        "ratio_pct": ratio * 100,
+        "tier": tier_name,
+        "tier_emoji": tier_emoji,
+        "agency": tx.get("Awarding Agency") or "",
+        "sub_agency": tx.get("Awarding Sub Agency") or "",
+        "description": tx.get("Description") or "",
+        "action_date": tx.get("action_date") or "",
+        "modification_number": tx.get("modification_number") or "",
+        "action_type": "",
+        "start_date": "",
+        "end_date": "",
+        "award_id": award_id,
+        "transaction_id": transaction_id,
+    }]
+
+
 # ---------- Scan modes ----------
 
 def _iter_matching_awards(days_back: int):
@@ -178,7 +238,7 @@ def _iter_matching_awards(days_back: int):
         yield from _iter_matching_awards_per_company(days_back)
 
 
-def _iter_matching_awards_bulk(days_back: int):
+def _iter_matching_awards_bulk(days_back: int, start_date=None, end_date=None):
     """SaaS-ready path: one bulk download, client-side watchlist filter."""
     terms = [t.upper() for t in all_search_terms()]
     print(f"  [bulk] matching against {len(terms)} watchlist search terms")
@@ -188,11 +248,17 @@ def _iter_matching_awards_bulk(days_back: int):
             days_back=days_back,
             min_amount=CONFIG.min_contract_value,
             watchlist_match_terms=terms,
+            start_date=start_date,
+            end_date=end_date,
         ):
+            # Dedup per TRANSACTION, not per award: every modification of an
+            # award is its own row and its own potential signal.
             aid = tx.get("generated_internal_id") or tx.get("Award ID")
-            if not aid or aid in seen_in_scan:
+            key = (aid, tx.get("transaction_id") or tx.get("modification_number"),
+                   tx.get("action_date"))
+            if not aid or key in seen_in_scan:
                 continue
-            seen_in_scan.add(aid)
+            seen_in_scan.add(key)
             yield tx
     except Exception as e:
         print(f"  [error] bulk download failed: {e}")
@@ -303,6 +369,27 @@ def backfill(days_back: int, dry_run: bool = True) -> None:
     print(f"\n  -> scanned {scanned} candidates, would have fired {fired} alerts")
 
 
+def replay(start: str, end: str) -> None:
+    """Re-run the bulk path over a fixed past window (YYYY-MM-DD, inclusive)
+    and print what WOULD alert. No state writes, nothing delivered.
+    Regression check: `--replay 2026-05-20 2026-05-22` must show Textron."""
+    from datetime import date
+    s, e = date.fromisoformat(start), date.fromisoformat(end)
+    print(f"Replaying bulk window {s} -> {e} (dry run)...")
+    scanned = fired = 0
+    seen_in_run = set()
+    for tx in _iter_matching_awards_bulk((e - s).days, start_date=s, end_date=e):
+        scanned += 1
+        for alert in evaluate_award(tx, days_back=(e - s).days):
+            key = _dedup_key(alert)
+            if key in seen_in_run:
+                continue
+            seen_in_run.add(key)
+            fired += 1
+            alerts_mod.send_console(alert)
+    print(f"\n  -> replay scanned {scanned} candidate transactions, would have fired {fired} alerts")
+
+
 # ---------- Entrypoint ----------
 
 def main() -> None:
@@ -316,6 +403,8 @@ def main() -> None:
                    help="Print a sample of recent watchlist-matching awards and exit.")
     p.add_argument("--backfill", type=int, metavar="DAYS",
                    help="Scan last N days and print would-be alerts (no state writes).")
+    p.add_argument("--replay", nargs=2, metavar=("START", "END"),
+                   help="Re-run the bulk path over START..END (YYYY-MM-DD), print would-be alerts.")
     args = p.parse_args()
 
     if args.dry_run:
@@ -328,6 +417,10 @@ def main() -> None:
 
     if args.backfill is not None:
         backfill(args.backfill, dry_run=True)
+        return
+
+    if args.replay:
+        replay(*args.replay)
         return
 
     if args.once:
