@@ -184,9 +184,11 @@ def build_summary(hours: int = 24) -> tuple[str, str]:
             for a in entries:
                 amt = float(a.get("amount") or 0)
                 ratio = float(a.get("ratio_pct") or 0)
+                kind = {"ceiling": " ceiling", "multiple_award": " shared pool"}.get(
+                    a.get("amount_type") or "award", "")
                 lines.append(
                     f"  [{a.get('ticker','?')}] {a.get('company','?')}  "
-                    f"${amt:,.0f}  ({ratio:.2f}% of mkt cap)"
+                    f"${amt:,.0f}{kind}  ({ratio:.2f}% of mkt cap)"
                 )
                 lines.append(f"      Service: {a.get('service','-')}")
                 desc = (a.get("description") or "")[:200]

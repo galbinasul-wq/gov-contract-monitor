@@ -379,6 +379,11 @@ _DOD_TIER_NOTE = {
     "Regular":    "(>=1% of market cap, or always-include watchlist name)",
 }
 
+_DOD_AMOUNT_NOTE = {
+    "ceiling":        "CEILING -- maximum value, not money awarded",
+    "multiple_award": "SHARED -- one pool for several companies",
+}
+
 def _format_dod_message(alert: dict) -> str:
     tier = alert.get("tier", "Regular")
     tier_emoji = {"Big Impact": "🔴", "Important": "🟡", "Big Ticket": "🔵",
@@ -388,6 +393,14 @@ def _format_dod_message(alert: dict) -> str:
     mc = float(alert.get("market_cap") or 0)
     ratio = float(alert.get("ratio_pct") or 0)
     mc_str = f"${mc:,.0f}" if mc else "(market cap unavailable)"
+    amount_type = alert.get("amount_type") or "award"
+    amount_note = _DOD_AMOUNT_NOTE.get(amount_type, "")
+    obligated = alert.get("obligated_amount")
+    obligated_str = (f"${float(obligated):,.0f}" if obligated is not None
+                     else "(not stated)")
+    ratio_basis = "" if amount_type == "award" else "  (on the obligated amount)"
+    options = alert.get("options_value")
+    options_line = (f"  With all options:  ${float(options):,.0f}\n" if options else "")
 
     # Date lines: always show the announcement date (= day war.gov posted
     # the daily roundup). Show the award date too when it's an explicit
@@ -406,9 +419,11 @@ def _format_dod_message(alert: dict) -> str:
         f"  Announced as:     {alert.get('contractor_as_announced','')}\n"
         f"  Service:          {alert.get('service','UNKNOWN')}\n"
         f"{date_lines}"
-        f"  Contract amount:  ${amt:,.0f}\n"
+        f"  Contract amount:  ${amt:,.0f}{'   ' + amount_note if amount_note else ''}\n"
+        f"  Obligated now:    {obligated_str}\n"
+        f"{options_line}"
         f"  Market cap:       {mc_str}\n"
-        f"  Material ratio:   {ratio:.2f}% of market cap\n"
+        f"  Material ratio:   {ratio:.2f}% of market cap{ratio_basis}\n"
         f"  Contract ID:      {alert.get('contract_id') or '(none parsed)'}\n"
         f"  Article URL:      {alert.get('article_url','')}\n"
         f"  Source:           {alert.get('source','war.gov daily contracts')}\n"
@@ -439,6 +454,8 @@ def send_dod_email(alert: dict) -> None:
         amt = float(alert.get("amount") or 0)
         amt_str = (f" ~${amt/1_000_000:.0f}M"
                    if amt >= 1_000_000 else f" ${amt:,.0f}")
+        amt_str += {"ceiling": " ceiling", "multiple_award": " shared pool"}.get(
+            alert.get("amount_type") or "award", "")
 
         msg = EmailMessage()
         msg["Subject"] = (

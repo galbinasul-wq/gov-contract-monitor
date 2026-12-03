@@ -91,18 +91,25 @@ def evaluate_contract(
     if amount <= 0:
         return None
 
+    # B4: a ceiling or a shared multiple-award pool is not money awarded to
+    # this company. Only "award" amounts count; otherwise the money obligated
+    # at award (0 when unknown) is what goes against the thresholds.
+    amount_type = contract.get("amount_type") or "award"
+    obligated = contract.get("obligated_amount")
+    tier_amount = amount if amount_type == "award" else float(obligated or 0)
+
     market_cap = get_market_cap(ticker)
     if not market_cap or market_cap <= 0:
         # Without a market cap we can't apply the % rule, but a very
         # large DoD contract is still alert-worthy on its own.
-        if amount >= _ABSOLUTE_BIG_TICKET_USD:
+        if tier_amount >= _ABSOLUTE_BIG_TICKET_USD:
             tier = "Big Ticket"
             ratio_pct = 0.0
         else:
             return None
     else:
-        ratio_pct = (amount / market_cap) * 100.0
-        tier = _classify_tier(ratio_pct, amount)
+        ratio_pct = (tier_amount / market_cap) * 100.0
+        tier = _classify_tier(ratio_pct, tier_amount)
         if tier is None and not watchlist_entry.get("include_when_large"):
             return None
         if tier is None:
@@ -114,6 +121,9 @@ def evaluate_contract(
         "ticker": ticker,
         "company": company,
         "amount": amount,
+        "amount_type": amount_type,
+        "obligated_amount": obligated,
+        "options_value": contract.get("options_value"),
         "market_cap": market_cap or 0,
         "ratio_pct": ratio_pct,
         "tier": tier,

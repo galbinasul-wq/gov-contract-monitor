@@ -123,6 +123,12 @@ def _conn() -> sqlite3.Connection:
             description TEXT
         )
     """)
+    # B4: what the headline amount is (award / ceiling / multiple_award) and
+    # the money obligated at award. Added in place to existing databases.
+    _dod_cols = {r[1] for r in conn.execute("PRAGMA table_info(dod_alert_history)")}
+    for _col, _typ in (("amount_type", "TEXT"), ("obligated_amount", "REAL")):
+        if _col not in _dod_cols:
+            conn.execute(f"ALTER TABLE dod_alert_history ADD COLUMN {_col} {_typ}")
     conn.execute("""
         CREATE TABLE IF NOT EXISTS dod_scan_log (
             scan_at        TEXT PRIMARY KEY,
@@ -408,8 +414,9 @@ def record_dod_alert(alert: Dict[str, Any], signature: str) -> None:
             """
             INSERT OR REPLACE INTO dod_alert_history (
                 signature, fired_at, ticker, company, amount, ratio_pct,
-                tier, service, contract_id, article_url, description
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                tier, service, contract_id, article_url, description,
+                amount_type, obligated_amount
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             """,
             (
                 signature,
@@ -423,6 +430,8 @@ def record_dod_alert(alert: Dict[str, Any], signature: str) -> None:
                 alert.get("contract_id"),
                 alert.get("article_url"),
                 (alert.get("description") or "")[:1500],
+                alert.get("amount_type") or "award",
+                alert.get("obligated_amount"),
             ),
         )
 
