@@ -7,8 +7,10 @@ Tiers (based on modification / market_cap):
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import smtplib
+import sys
 from email.message import EmailMessage
 from datetime import datetime, timezone
 from typing import Tuple
@@ -16,6 +18,100 @@ from typing import Tuple
 import requests
 
 from config import CONFIG
+
+
+# ---------- delivery layer: Telegram + email (Resend, or Gmail SMTP fallback) ----------
+# Every alert / summary goes through _deliver(). It reports per channel and
+# remembers alerts that reached NO channel; exit_if_undelivered() then makes
+# the workflow fail, so state is not committed and the next run retries.
+
+_TELEGRAM_MAX = 4000          # Telegram's hard limit is 4096 characters
+_undelivered: list = []       # subjects that reached no channel this run
+
+
+def _channels_configured() -> bool:
+    return bool(
+        (CONFIG.telegram_bot_token and CONFIG.telegram_chat_id)
+        or (CONFIG.resend_api_key and CONFIG.email_to)
+        or (CONFIG.email_username and CONFIG.email_password and CONFIG.email_to)
+    )
+
+
+def _send_telegram(text: str) -> bool:
+    if not (CONFIG.telegram_bot_token and CONFIG.telegram_chat_id):
+        return False
+    if len(text) > _TELEGRAM_MAX:
+        text = text[: _TELEGRAM_MAX - 20] + "\n\n[...truncated]"
+    url = f"https://api.telegram.org/bot{CONFIG.telegram_bot_token}/sendMessage"
+    payload = {"chat_id": CONFIG.telegram_chat_id, "text": text,
+               "disable_web_page_preview": True}
+    for attempt in (1, 2):
+        try:
+            r = requests.post(url, json=payload, timeout=20)
+            if r.ok and r.json().get("ok"):
+                return True
+            print(f"[alerts] Telegram send failed (HTTP {r.status_code}): {r.text[:200]}")
+        except Exception as e:
+            print(f"[alerts] Telegram send failed: {e}")
+    return False
+
+
+def _send_email(subject: str, body: str) -> bool:
+    if CONFIG.resend_api_key and CONFIG.email_to:
+        to = [a.strip() for a in CONFIG.email_to.split(",") if a.strip()]
+        key = hashlib.sha256((subject + "\n" + body).encode("utf-8")).hexdigest()[:64]
+        headers = {"Authorization": f"Bearer {CONFIG.resend_api_key}",
+                   "Content-Type": "application/json",
+                   "Idempotency-Key": f"alert/{key}"}
+        payload = {"from": CONFIG.resend_from, "to": to,
+                   "subject": subject, "text": body}
+        for attempt in (1, 2):
+            try:
+                r = requests.post("https://api.resend.com/emails", json=payload,
+                                  headers=headers, timeout=20)
+                if r.ok:
+                    return True
+                print(f"[alerts] Resend send failed (HTTP {r.status_code}): {r.text[:200]}")
+            except Exception as e:
+                print(f"[alerts] Resend send failed: {e}")
+        return False
+    if CONFIG.email_username and CONFIG.email_password and CONFIG.email_to:
+        try:
+            msg = EmailMessage()
+            msg["Subject"] = subject
+            msg["From"] = CONFIG.email_from or CONFIG.email_username
+            msg["To"] = CONFIG.email_to
+            msg.set_content(body)
+            with smtplib.SMTP(CONFIG.email_smtp_host, CONFIG.email_smtp_port, timeout=20) as s:
+                s.starttls()
+                s.login(CONFIG.email_username, CONFIG.email_password)
+                s.send_message(msg)
+            return True
+        except Exception as e:
+            print(f"[alerts] Gmail SMTP send failed: {e}")
+    return False
+
+
+def _deliver(subject: str, body: str) -> None:
+    """Send to every configured channel; remember it if none succeeded."""
+    tg = _send_telegram(f"{subject}\n\n{body}")
+    em = _send_email(subject, body)
+    if tg or em:
+        if CONFIG.telegram_bot_token and not tg:
+            print(f"::warning::Telegram failed, email OK: {subject}")
+        if (CONFIG.resend_api_key or CONFIG.email_password) and not em:
+            print(f"::warning::Email failed, Telegram OK: {subject}")
+        return
+    _undelivered.append(subject)
+    print(f"::error::Alert reached no channel: {subject}")
+
+
+def exit_if_undelivered() -> None:
+    """Call at the end of a run. Fails the workflow if any alert reached no
+    channel, so the state commit is skipped and the next run retries it."""
+    if _undelivered:
+        print(f"::error::{len(_undelivered)} alert(s) were not delivered; failing the run.")
+        sys.exit(1)
 
 
 # ---------- tier classification ----------
@@ -93,7 +189,7 @@ def send_slack(alert: dict) -> None:
 
 
 def send_email(alert: dict) -> None:
-    if not (CONFIG.email_username and CONFIG.email_password and CONFIG.email_to):
+    if not _channels_configured():
         return
     try:
         tier = alert.get("tier") or "Regular"
@@ -109,12 +205,10 @@ def send_email(alert: dict) -> None:
         body = format_message(alert) + "\n\n--\nSent by your USAspending contract monitor."
         msg.set_content(body)
 
-        with smtplib.SMTP(CONFIG.email_smtp_host, CONFIG.email_smtp_port, timeout=20) as s:
-            s.starttls()
-            s.login(CONFIG.email_username, CONFIG.email_password)
-            s.send_message(msg)
+        _deliver(str(msg["Subject"]), body)
     except Exception as e:
-        print(f"[alerts] Email send failed: {e}")
+        print(f"::error::[alerts] Email send failed: {e}")
+        _undelivered.append(str(e))
 
 
 def append_log(alert: dict) -> None:
@@ -134,7 +228,7 @@ def dispatch(alert: dict) -> None:
 # ---------- daily summary email (separate from per-alert dispatch) ----------
 
 def send_summary_email(subject: str, body: str) -> None:
-    if not (CONFIG.email_username and CONFIG.email_password and CONFIG.email_to):
+    if not _channels_configured():
         print("[alerts] Email not configured; skipping summary.")
         return
     try:
@@ -143,13 +237,11 @@ def send_summary_email(subject: str, body: str) -> None:
         msg["From"] = CONFIG.email_from or CONFIG.email_username
         msg["To"] = CONFIG.email_to
         msg.set_content(body)
-        with smtplib.SMTP(CONFIG.email_smtp_host, CONFIG.email_smtp_port, timeout=20) as s:
-            s.starttls()
-            s.login(CONFIG.email_username, CONFIG.email_password)
-            s.send_message(msg)
-        print("[alerts] Daily summary sent.")
+        _deliver(subject, body)
+        print("[alerts] Daily summary dispatched.")
     except Exception as e:
-        print(f"[alerts] Summary send failed: {e}")
+        print(f"::error::[alerts] Summary send failed: {e}")
+        _undelivered.append(str(e))
 
 
 # ---------- SEC 8-K alerts ----------
@@ -193,7 +285,7 @@ def append_sec_log(alert: dict) -> None:
 
 
 def send_sec_email(alert: dict) -> None:
-    if not (CONFIG.email_username and CONFIG.email_password and CONFIG.email_to):
+    if not _channels_configured():
         return
     try:
         prefix = ("📜 [Material Agreement]"
@@ -216,12 +308,10 @@ def send_sec_email(alert: dict) -> None:
         body = _format_sec_message(alert) + "\n\n--\nSent by your SEC 8-K monitor."
         msg.set_content(body)
 
-        with smtplib.SMTP(CONFIG.email_smtp_host, CONFIG.email_smtp_port, timeout=20) as s:
-            s.starttls()
-            s.login(CONFIG.email_username, CONFIG.email_password)
-            s.send_message(msg)
+        _deliver(str(msg["Subject"]), body)
     except Exception as e:
-        print(f"[alerts] SEC email send failed: {e}")
+        print(f"::error::[alerts] SEC email send failed: {e}")
+        _undelivered.append(str(e))
 
 
 # ---------- Form 4 insider-cluster alerts ----------
@@ -254,7 +344,7 @@ def append_form4_log(alert: dict) -> None:
 
 
 def send_form4_email(alert: dict) -> None:
-    if not (CONFIG.email_username and CONFIG.email_password and CONFIG.email_to):
+    if not _channels_configured():
         return
     try:
         total = alert.get("total_value", 0) or 0
@@ -268,12 +358,10 @@ def send_form4_email(alert: dict) -> None:
         msg["To"] = CONFIG.email_to
         body = _format_form4_message(alert) + "\n\n--\nSent by your Form 4 insider monitor."
         msg.set_content(body)
-        with smtplib.SMTP(CONFIG.email_smtp_host, CONFIG.email_smtp_port, timeout=20) as s:
-            s.starttls()
-            s.login(CONFIG.email_username, CONFIG.email_password)
-            s.send_message(msg)
+        _deliver(str(msg["Subject"]), body)
     except Exception as e:
-        print(f"[alerts] Form 4 email send failed: {e}")
+        print(f"::error::[alerts] Form 4 email send failed: {e}")
+        _undelivered.append(str(e))
 
 
 def dispatch_form4(alert: dict) -> None:
@@ -333,7 +421,7 @@ def append_dod_log(alert: dict) -> None:
 
 
 def send_dod_email(alert: dict) -> None:
-    if not (CONFIG.email_username and CONFIG.email_password and CONFIG.email_to):
+    if not _channels_configured():
         return
     try:
         tier = alert.get("tier", "Regular")
@@ -355,12 +443,10 @@ def send_dod_email(alert: dict) -> None:
             + "\nSource publishes same-day at 5pm ET; USAspending lags this by ~90 days for DoD."
         )
         msg.set_content(body)
-        with smtplib.SMTP(CONFIG.email_smtp_host, CONFIG.email_smtp_port, timeout=20) as s:
-            s.starttls()
-            s.login(CONFIG.email_username, CONFIG.email_password)
-            s.send_message(msg)
+        _deliver(str(msg["Subject"]), body)
     except Exception as e:
-        print(f"[alerts] DoD email send failed: {e}")
+        print(f"::error::[alerts] DoD email send failed: {e}")
+        _undelivered.append(str(e))
 
 
 def dispatch_dod(alert: dict) -> None:

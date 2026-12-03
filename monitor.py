@@ -345,3 +345,4 @@ def main() -> None:
 
 if __name__ == "__main__":
     main()
+    alerts_mod.exit_if_undelivered()
