@@ -211,7 +211,8 @@ _INTRO = (
     "  Beat market = share of alerts where the stock did better than the market\n"
     "  Typical = the middle result (half of the alerts did better, half worse)\n"
     "  Average = the mean result (one big winner can pull it up)\n"
-    "  Too few = fewer than 5 alerts measured, no figures yet"
+    "  Too few = fewer than 5 alerts measured, no figures yet\n"
+    "Several alerts for the same company on the same day count once (the largest)."
 )
 
 _GROUPS = [
@@ -243,26 +244,68 @@ def _stat(vals: List[float]) -> str:
             f"average {statistics.mean(vals):+.1f}")
 
 
+_TIER_RANK = {"Big Impact": 0, "Important": 1, "Big Ticket": 2, "Regular": 3}
+
+
+def _one_per_company_day(g: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Three Lockheed contracts on one day are one stock move: keep the
+    largest alert per company and base day, so busy names don't dominate."""
+    best: Dict[tuple, Dict[str, Any]] = {}
+    for a in g:
+        key = (a["ticker"], a.get("base_day") or a["fired_dt"].date().isoformat())
+        cur = best.get(key)
+        if cur is None or float(a.get("amount") or 0) > float(cur.get("amount") or 0):
+            best[key] = a
+    return list(best.values())
+
+
+def _vals(g: List[Dict[str, Any]], h: int) -> List[float]:
+    return [a[f"excess_{h}d"] for a in g if f"excess_{h}d" in a]
+
+
+def _amount_str(a: Dict[str, Any]) -> str:
+    amt = float(a.get("amount") or 0)
+    return f"${amt / 1e9:,.1f}B" if amt >= 1e9 else (f"${amt / 1e6:,.0f}M" if amt >= 1e6 else "")
+
+
 def build_report(alerts: List[Dict[str, Any]], since: datetime) -> tuple:
     now = datetime.now(timezone.utc)
     measured = sum("excess_1d" in a for a in alerts)
     lines = [_INTRO, "", f"Alerts since {since.date().isoformat()}: {len(alerts)} ({measured} measured)", ""]
     for title, pred in _GROUPS:
-        g = [a for a in alerts if pred(a)]
-        lines.append(f"{title} ({len(g)})")
+        raw = [a for a in alerts if pred(a)]
+        g = _one_per_company_day(raw)
+        lines.append(f"{title} ({len(raw)} alerts, {len(g)} company-days)" if raw else f"{title} (0)")
         if not g:
             lines.append("")
             continue
-        for h in (1, 5):
-            label = "After 1 day: " if h == 1 else "After 5 days:"
-            lines.append(f"  {label} {_stat([a[f'excess_{h}d'] for a in g if f'excess_{h}d' in a])}")
+        for h, label in ((1, "After 1 day:  "), (5, "After 5 days: "), (20, "After 20 days:")):
+            lines.append(f"  {label} {_stat(_vals(g, h))}")
         if g[0]["source"] in _TIERED_SOURCES and "ceilings" not in title:
-            lines.append("  By impact, after 5 days:")
+            lines.append("  By impact:")
             for tier, meaning in _TIERS:
                 t = [a for a in g if a.get("tier") == tier]
                 if t:
-                    vals = [a["excess_5d"] for a in t if "excess_5d" in a]
-                    lines.append(f"    {tier} ({meaning}), {len(t)} alert{'' if len(t) == 1 else 's'}: {_stat(vals)}")
+                    lines.append(f"    {tier} ({meaning}), {len(t)}:")
+                    lines.append(f"      5 days: {_stat(_vals(t, 5))}")
+                    lines.append(f"      20 days: {_stat(_vals(t, 20))}")
+        lines.append("")
+
+    # Every large alert by name, so single cases can be checked by eye.
+    big, seen = [], set()
+    for a in alerts:   # the same contract repeated in two daily articles counts once
+        key = (a["ticker"], round(float(a.get("amount") or 0)), a.get("base_day"))
+        if a.get("tier") in ("Big Impact", "Big Ticket") and key not in seen:
+            seen.add(key)
+            big.append(a)
+    if big:
+        lines.append("All Big Impact and Big Ticket alerts (points vs. market after 5 and 20 days):")
+        for a in sorted(big, key=lambda a: a["fired_dt"], reverse=True):
+            kind = " ceiling" if a.get("kind") not in (None, "award") else ""
+            r5 = f"{a['excess_5d']:+.1f}" if "excess_5d" in a else "..."
+            r20 = f"{a['excess_20d']:+.1f}" if "excess_20d" in a else "..."
+            lines.append(f"  {a['fired_dt']:%b %d %Y} {a['ticker']} {_amount_str(a)}{kind} "
+                         f"({a['tier']}, {a['source']}): 5d {r5} | 20d {r20}")
         lines.append("")
     lags = [a["lag_days"] for a in alerts if "lag_days" in a]
     if lags:
