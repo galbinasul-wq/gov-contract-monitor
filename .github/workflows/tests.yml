@@ -23,3 +23,5 @@ jobs:
       - run: pip install -r requirements.txt
       - name: Form 4 (B10)
         run: python test_form4.py
+      - name: 8-K classifier (B11)
+        run: python test_sec_classifier.py
