@@ -48,6 +48,9 @@ def _conn() -> sqlite3.Connection:
             alerts_fired       INTEGER NOT NULL
         )
     """)
+    # B5: why candidates were rejected, as JSON {reason: count}. Added in place.
+    if "rejections" not in {r[1] for r in conn.execute("PRAGMA table_info(scan_log)")}:
+        conn.execute("ALTER TABLE scan_log ADD COLUMN rejections TEXT")
     conn.execute("""
         CREATE TABLE IF NOT EXISTS sec_seen_filings (
             accession_number TEXT PRIMARY KEY,
@@ -214,11 +217,14 @@ def recent_alerts(hours: int = 24) -> List[Dict[str, Any]]:
 
 # ---------- scan log ----------
 
-def record_scan(candidates: int, alerts: int) -> None:
+def record_scan(candidates: int, alerts: int, rejections: Dict[str, int] = None) -> None:
+    import json
     with _conn() as c:
         c.execute(
-            "INSERT OR REPLACE INTO scan_log (scan_at, candidates_scanned, alerts_fired) VALUES (?, ?, ?)",
-            (datetime.now(timezone.utc).isoformat(), candidates, alerts),
+            "INSERT OR REPLACE INTO scan_log (scan_at, candidates_scanned, alerts_fired, rejections) "
+            "VALUES (?, ?, ?, ?)",
+            (datetime.now(timezone.utc).isoformat(), candidates, alerts,
+             json.dumps(rejections or {}, sort_keys=True)),
         )
 
 

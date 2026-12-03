@@ -9,6 +9,7 @@ Sent even when there were 0 alerts -- gives the user proof the system is alive.
 """
 from __future__ import annotations
 
+import json
 from datetime import datetime, timezone
 from typing import List, Dict
 
@@ -52,6 +53,16 @@ def build_summary(hours: int = 24) -> tuple[str, str]:
     lines.append(f"Scans run in last {hours}h:       {total_scans}")
     lines.append(f"Total candidate awards seen:   {total_candidates}")
     lines.append(f"Total alerts fired:            {total_fired}")
+    rejected: Dict[str, int] = {}
+    for s in scans:
+        try:
+            for reason, n in json.loads(s.get("rejections") or "{}").items():
+                rejected[reason] = rejected.get(reason, 0) + int(n)
+        except (ValueError, TypeError):
+            pass
+    if rejected:
+        lines.append("Rejected candidates by reason:  " + ", ".join(
+            f"{r} {n}" for r, n in sorted(rejected.items(), key=lambda kv: -kv[1])))
     lines.append("")
     lines.append("Alert breakdown by tier:")
     lines.append(f"  🔴 Big Impact (>=4.5%):  {big}")

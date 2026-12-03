@@ -13,6 +13,7 @@ from __future__ import annotations
 import argparse
 import re
 import time
+from collections import Counter
 from datetime import datetime, timezone
 from typing import Optional, Dict, Any, List
 
@@ -70,6 +71,40 @@ def all_search_terms() -> List[str]:
     return out
 
 
+# ---------- Rejection counters (B5) ----------
+# Every candidate that does not become an alert is counted under a reason.
+# If ONE structural reason rejects every candidate of a scan, the pipeline is
+# probably broken (the May-December 2026 silence was 100% "below_min_value"
+# because the amount field was missing), so a health alert goes out.
+
+_REJECTED: Counter = Counter()
+_SCAN_ERROR: Optional[str] = None
+# Reasons that can legitimately cover a whole scan on a quiet day.
+_QUIET_DAY_REASONS = {"below_material_threshold", "cap_band_excluded"}
+_MIN_CANDIDATES_FOR_HEALTH_CHECK = 20
+
+
+def _reject(reason: str) -> List[Dict[str, Any]]:
+    _REJECTED[reason] += 1
+    return []
+
+
+def _check_scan_health(scanned: int, fired: int) -> Optional[str]:
+    """Return the problem found (and send a health alert), or None."""
+    problem = None
+    if _SCAN_ERROR:
+        problem = f"USAspending bulk download failed: {_SCAN_ERROR}"
+    elif fired == 0 and scanned >= _MIN_CANDIDATES_FOR_HEALTH_CHECK:
+        for reason, n in _REJECTED.items():
+            if n == scanned and reason not in _QUIET_DAY_REASONS:
+                problem = (f"All {scanned} candidates of this scan were rejected for the "
+                           f"same reason: '{reason}'.")
+                break
+    if problem:
+        alerts_mod.send_health_alert("USAspending", problem)
+    return problem
+
+
 # ---------- Per-award evaluation ----------
 
 def evaluate_award(award: Dict[str, Any], days_back: int) -> List[Dict[str, Any]]:
@@ -84,7 +119,7 @@ def evaluate_award(award: Dict[str, Any], days_back: int) -> List[Dict[str, Any]
     recipient = award.get("Recipient Name") or ""
     company = match_watchlist(recipient)
     if not company:
-        return []
+        return _reject("no_watchlist_match")
 
     if award.get("source") == "usaspending bulk download":
         # Bulk rows are already single transactions: evaluate the row itself.
@@ -162,25 +197,25 @@ def _evaluate_bulk_transaction(tx: Dict[str, Any], company: Dict[str, Any]) -> L
     tx_amount = float(tx.get("amount") or 0)
     # Only positive new obligations (de-obligations are negative; ignore them)
     if tx_amount < CONFIG.min_contract_value:
-        return []
+        return _reject("below_min_value")
 
     market_cap = get_market_cap(company["ticker"])
     if not market_cap:
-        return []  # try again later
+        return _reject("no_market_cap")  # try again later
 
     band = cap_band(market_cap)
     allowed_bands = set(CONFIG.target_cap_bands)
     if company.get("include_when_large"):
         allowed_bands.update({"large", "mega"})
     if band not in allowed_bands:
-        return []
+        return _reject("cap_band_excluded")
 
     if tx_amount < CONFIG.material_ratio_threshold * market_cap:
-        return []
+        return _reject("below_material_threshold")
 
     award_id = tx.get("generated_internal_id") or tx.get("Award ID") or ""
     if not award_id:
-        return []
+        return _reject("no_award_id")
     transaction_id = tx.get("transaction_id") or (
         f"{award_id}::{tx.get('modification_number') or '-'}::{tx.get('action_date') or '-'}"
     )
@@ -261,6 +296,8 @@ def _iter_matching_awards_bulk(days_back: int, start_date=None, end_date=None):
             seen_in_scan.add(key)
             yield tx
     except Exception as e:
+        global _SCAN_ERROR
+        _SCAN_ERROR = str(e)[:300]
         print(f"  [error] bulk download failed: {e}")
         print(f"  [info]  no candidates yielded this scan; next cron retries.")
 
@@ -309,6 +346,9 @@ def _dedup_key(alert: Dict[str, Any]) -> str:
 def run_once() -> None:
     started = datetime.now(timezone.utc).isoformat()
     print(f"[{started}] Polling USAspending (last {CONFIG.lookback_days} days)...")
+    global _SCAN_ERROR
+    _REJECTED.clear()
+    _SCAN_ERROR = None
     scanned = 0
     fired = 0
     for award in _iter_matching_awards(CONFIG.lookback_days):
@@ -321,8 +361,12 @@ def run_once() -> None:
             record_alert(alert)
             mark_seen(key)
             fired += 1
-    record_scan(scanned, fired)
+    record_scan(scanned, fired, dict(_REJECTED))
     print(f"  -> scanned {scanned} candidate awards, fired {fired} alerts")
+    if _REJECTED:
+        print("  -> rejected by reason: " + ", ".join(
+            f"{r} {n}" for r, n in _REJECTED.most_common()))
+    _check_scan_health(scanned, fired)
 
 
 def test_api() -> None:
