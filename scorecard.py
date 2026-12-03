@@ -206,122 +206,70 @@ def measure(alerts: List[Dict[str, Any]], closes: Dict[str, Dict[date, float]]) 
 # ---------- report (plain language) ----------
 
 _INTRO = (
-    "The question: when the bot sends an alert, does that company's stock then do better "
-    "than the US stock market as a whole?\n"
-    "How it is measured: we take the share price at the last market close before the alert "
-    "and compare the stock's move with the S&P 500 index (the SPY fund) over the next "
-    "trading days. 'Ahead of the market' means the stock rose more, or fell less, than the "
-    "market over the same days. A 'typical alert' is the middle result: half of the alerts "
-    "did better than it, half did worse."
+    "How to read: each alert is compared with the S&P 500 (the whole US market), starting "
+    "from the last market close before the alert. Results are in percentage points.\n"
+    "  Beat market = share of alerts where the stock did better than the market\n"
+    "  Typical = the middle result (half of the alerts did better, half worse)\n"
+    "  Average = the mean result (one big winner can pull it up)\n"
+    "  Too few = fewer than 5 alerts measured, no figures yet"
 )
 
 _GROUPS = [
-    ("Federal contract payments (USAspending.gov)",
-     "Payments worth at least 1% of the company's stock market value.",
-     lambda a: a["source"] == "USAspending"),
-    ("Department of War contracts, money awarded",
-     "Daily contract announcements where the company actually won the money.",
-     lambda a: a["source"] == "DoD" and a.get("kind", "award") == "award"),
-    ("Department of War, ceilings and shared pools",
-     "Maximum values or pools shared by several companies; no money won yet.",
+    ("USAspending federal payments", lambda a: a["source"] == "USAspending"),
+    ("DoD contracts, money awarded", lambda a: a["source"] == "DoD" and a.get("kind", "award") == "award"),
+    ("DoD ceilings and shared pools, no money awarded yet",
      lambda a: a["source"] == "DoD" and a.get("kind", "award") != "award"),
-    ("New customer contracts announced to the SEC (8-K)",
-     "Companies telling investors about a new contract.",
-     lambda a: a["source"] == "SEC 8-K"),
-    ("Insider buying (Form 4)",
-     "Directors or managers buying their own company's shares.",
-     lambda a: a["source"] == "Form 4"),
-    ("New companies, matched automatically",
-     "Companies outside the hand-picked list; still being verified.",
-     lambda a: a["source"] == "Registry"),
+    ("SEC 8-K contract announcements", lambda a: a["source"] == "SEC 8-K"),
+    ("Form 4 insider buying", lambda a: a["source"] == "Form 4"),
+    ("New companies, auto-matched (unverified)", lambda a: a["source"] == "Registry"),
 ]
-_MIN_FOR_VERDICT = 20
 
-# Impact levels, biggest first. The overall average mixes small and large
-# contracts; the useful question is whether the BIG ones move the stock.
+# Impact levels, biggest first: the overall average mixes small and large
+# contracts; what matters is whether the BIG ones move the stock.
 _TIERS = [
-    ("Big Impact", "contract worth 4.5% or more of the company's stock market value"),
-    ("Important", "3% to 4.5% of the company's value"),
-    ("Big Ticket", "$500 million or more, but under 3% of the company's value"),
-    ("Regular", "1% to 3% of the company's value, or a hand-picked large company"),
+    ("Big Impact", "4.5%+ of company value"),
+    ("Important", "3-4.5%"),
+    ("Big Ticket", "$500M+, under 3%"),
+    ("Regular", "1-3%, or a large listed company"),
 ]
 _TIERED_SOURCES = {"USAspending", "DoD", "Registry"}
 
 
-def _tier_lines(g: List[Dict[str, Any]]) -> List[str]:
-    out = ["  By impact:"]
-    for tier, meaning in _TIERS:
-        t = [a for a in g if a.get("tier") == tier]
-        if not t:
-            continue
-        vals = [a["excess_5d"] for a in t if "excess_5d" in a]
-        if len(vals) < _MIN_N_FOR_AVERAGE:
-            stat = f"only {len(vals)} measured after 5 days"
-        else:
-            beat = round(100 * sum(v > 0 for v in vals) / len(vals))
-            stat = (f"after 5 days ahead of the market in {beat} of every 100; "
-                    f"typical alert {_pts(statistics.median(vals))}, "
-                    f"average {statistics.mean(vals):+.1f} points")
-        out.append(f"   - {tier} ({meaning}): {len(t)} alert{'' if len(t) == 1 else 's'} -- {stat}.")
-    return out
-
-
-def _pts(v: float) -> str:
-    return f"{abs(v):.1f} percentage points {'ahead of' if v >= 0 else 'behind'} the market"
-
-
-def _group_lines(title: str, desc: str, g: List[Dict[str, Any]]) -> List[str]:
-    out = [f"{title}: {len(g)} alerts"]
-    if desc:
-        out.append(f"  ({desc})")
-    if not g:
-        return out
-    for h in (1, 5):
-        vals = [a[f"excess_{h}d"] for a in g if f"excess_{h}d" in a]
-        day = "1 trading day" if h == 1 else f"{h} trading days"
-        if len(vals) < _MIN_N_FOR_AVERAGE:
-            out.append(f"  After {day}: only {len(vals)} measured so far.")
-            continue
-        beat = round(100 * sum(v > 0 for v in vals) / len(vals))
-        out.append(f"  After {day}: ahead of the market in {beat} of every 100 alerts; "
-                   f"typical alert {_pts(statistics.median(vals))}.")
-    vals5 = [a["excess_5d"] for a in g if "excess_5d" in a]
-    if len(vals5) < _MIN_FOR_VERDICT:
-        out.append(f"  Verdict: too early to judge (fewer than {_MIN_FOR_VERDICT} alerts measured).")
-    else:
-        beat = sum(v > 0 for v in vals5) / len(vals5)
-        med = statistics.median(vals5)
-        if beat >= 0.55 and med > 0:
-            out.append("  Verdict: encouraging -- after these alerts the stock more often beat the market.")
-        elif beat <= 0.45 and med < 0:
-            out.append("  Verdict: no edge -- after these alerts the stock more often lagged the market.")
-        else:
-            out.append("  Verdict: unclear so far -- no consistent pattern.")
-    return out
+def _stat(vals: List[float]) -> str:
+    if len(vals) < _MIN_N_FOR_AVERAGE:
+        return "too few"
+    beat = round(100 * sum(v > 0 for v in vals) / len(vals))
+    return (f"beat market {beat}%, typical {statistics.median(vals):+.1f}, "
+            f"average {statistics.mean(vals):+.1f}")
 
 
 def build_report(alerts: List[Dict[str, Any]], since: datetime) -> tuple:
     now = datetime.now(timezone.utc)
     measured = sum("excess_1d" in a for a in alerts)
-    lines = [_INTRO, "",
-             f"Alerts since {since.date().isoformat()}: {len(alerts)}, of which {measured} "
-             f"could be measured so far.", ""]
-    for title, desc, pred in _GROUPS:
+    lines = [_INTRO, "", f"Alerts since {since.date().isoformat()}: {len(alerts)} ({measured} measured)", ""]
+    for title, pred in _GROUPS:
         g = [a for a in alerts if pred(a)]
-        lines += _group_lines(title, desc, g)
-        if g and g[0]["source"] in _TIERED_SOURCES and "ceiling" not in title:
-            lines += _tier_lines(g)
+        lines.append(f"{title} ({len(g)})")
+        if not g:
+            lines.append("")
+            continue
+        for h in (1, 5):
+            label = "After 1 day: " if h == 1 else "After 5 days:"
+            lines.append(f"  {label} {_stat([a[f'excess_{h}d'] for a in g if f'excess_{h}d' in a])}")
+        if g[0]["source"] in _TIERED_SOURCES and "ceilings" not in title:
+            lines.append("  By impact, after 5 days:")
+            for tier, meaning in _TIERS:
+                t = [a for a in g if a.get("tier") == tier]
+                if t:
+                    vals = [a["excess_5d"] for a in t if "excess_5d" in a]
+                    lines.append(f"    {tier} ({meaning}), {len(t)} alert{'' if len(t) == 1 else 's'}: {_stat(vals)}")
         lines.append("")
     lags = [a["lag_days"] for a in alerts if "lag_days" in a]
     if lags:
-        lines.append(f"Speed: a Department of War announcement usually reaches you "
-                     f"{statistics.median(lags):.0f} day(s) after it was published "
-                     f"(slowest: {max(lags)} days).")
-        lines.append("")
-    lines.append("You get a day-by-day follow-up of every recent alert with the daily summary. "
-                 "This measures the tool; it is not investment advice, and past results do not "
-                 "predict future ones.")
-    subject = f"Weekly check: do our alerts come before stock moves? ({now.date().isoformat()})"
+        lines.append(f"DoD delay from announcement to alert: usually {statistics.median(lags):.0f} day(s), "
+                     f"at most {max(lags)}.")
+    lines.append("A measurement of the tool, not investment advice.")
+    subject = f"Weekly alert scorecard ({now.date().isoformat()})"
     return subject, "\n".join(lines)
 
 
