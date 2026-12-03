@@ -24,6 +24,7 @@ from usaspending_bulk import fetch_recent_contracts_bulk
 from market_data import get_market_cap, cap_band
 from state import is_seen, mark_seen, record_alert, record_scan
 import alerts as alerts_mod
+import registry
 from alerts import classify_tier
 
 
@@ -119,6 +120,13 @@ def evaluate_award(award: Dict[str, Any], days_back: int) -> List[Dict[str, Any]
     """
     recipient = award.get("Recipient Name") or ""
     company = match_watchlist(recipient)
+    if not company and registry.MODE != "off":
+        # Not curated: try the full SEC registry, ultimate parent first.
+        parent = award.get("recipient_parent_name") or ""
+        company = registry.match_company(parent, recipient)
+        if company and parent and company.get("matched_as") == parent \
+                and registry.normalize(recipient) != registry.normalize(parent):
+            registry.learn_alias(recipient, company, "usaspending-parent")
     if not company:
         return _reject("no_watchlist_match")
 
@@ -228,6 +236,7 @@ def _evaluate_bulk_transaction(tx: Dict[str, Any], company: Dict[str, Any]) -> L
     ratio = tx_amount / market_cap
     tier_name, tier_emoji = classify_tier(ratio)
     return [{
+        "registry": company if company.get("source") == "registry" else None,
         "ticker": company["ticker"],
         "company": company["name"],
         "recipient_name": tx.get("Recipient Name") or "",
@@ -282,6 +291,12 @@ def _iter_matching_awards_bulk(days_back: int, start_date=None, end_date=None):
     """SaaS-ready path: one bulk download, client-side watchlist filter."""
     terms = [t.upper() for t in all_search_terms()]
     print(f"  [bulk] matching against {len(terms)} watchlist search terms")
+    row_filter = None
+    if registry.MODE != "off" and registry.get_registry() is not None:
+        def row_filter(tx):
+            up = (tx.get("Recipient Name") or "").upper()
+            return any(t in up for t in terms) or registry.match_company(
+                tx.get("recipient_parent_name") or "", tx.get("Recipient Name") or "") is not None
     seen_in_scan = set()
     try:
         for tx in fetch_recent_contracts_bulk(
@@ -290,6 +305,7 @@ def _iter_matching_awards_bulk(days_back: int, start_date=None, end_date=None):
             watchlist_match_terms=terms,
             start_date=start_date,
             end_date=end_date,
+            row_filter=row_filter,
         ):
             # Dedup per TRANSACTION, not per award: every modification of an
             # award is its own row and its own potential signal.
@@ -360,6 +376,9 @@ def run_once() -> None:
         scanned += 1
         for alert in evaluate_award(award, days_back=CONFIG.lookback_days):
             key = _dedup_key(alert)
+            if alert.get("registry") and registry.MODE == "shadow":
+                registry.record_shadow_alert(key, "USAspending", alert, alert["registry"])
+                continue
             if is_seen(key):
                 continue
             alerts_mod.dispatch(alert)
@@ -435,6 +454,10 @@ def replay(start: str, end: str) -> None:
                 continue
             seen_in_run.add(key)
             fired += 1
+            if alert.get("registry"):
+                r = alert["registry"]
+                print(f"  [registry match] '{r.get('matched_as','')}' -> {r['ticker']} "
+                      f"{r['name']} ({r.get('exchange','')}, {r.get('rule','')})")
             alerts_mod.send_console(alert)
     print(f"\n  -> replay scanned {scanned} candidate transactions, would have fired {fired} alerts")
 

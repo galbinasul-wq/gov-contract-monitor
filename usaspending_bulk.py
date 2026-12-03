@@ -240,6 +240,8 @@ _COLUMN_ALIASES: Dict[str, List[str]] = {
     # Recipient
     "Recipient Name":     ["recipient_name", "awardee_or_recipient_legal_entity_name"],
     "recipient_uei":      ["recipient_uei", "awardee_or_recipient_uei"],
+    # Ultimate parent (SAM.gov) -- links subsidiaries to the listed company
+    "recipient_parent_name": ["recipient_parent_name", "ultimate_parent_legal_entity_name"],
     # Award amounts. "amount" is ONLY this transaction's own obligation: falling
     # back to a cumulative column would turn an empty cell into a fake big mod.
     "amount":             ["federal_action_obligation"],
@@ -317,6 +319,7 @@ def iter_csv_transactions(csv_path: str) -> Iterator[Dict[str, Any]]:
                 "generated_internal_id": _lookup(raw, "generated_internal_id"),
                 "Recipient Name":   recipient,
                 "recipient_uei":    _lookup(raw, "recipient_uei"),
+                "recipient_parent_name": _lookup(raw, "recipient_parent_name"),
                 "amount":           amount,
                 "base_and_all_options_value": base_total,
                 "action_date":      _lookup(raw, "action_date"),
@@ -341,6 +344,7 @@ def fetch_recent_contracts_bulk(
     watchlist_match_terms: Optional[List[str]] = None,
     start_date=None,
     end_date=None,
+    row_filter=None,
 ) -> Iterator[Dict[str, Any]]:
     """One-shot: submit, wait, download, parse, filter by watchlist terms.
 
@@ -393,6 +397,11 @@ def fetch_recent_contracts_bulk(
             if rows_scanned % 25_000 == 0:
                 print(f"  [bulk] {rows_scanned:,} rows scanned, "
                       f"{rows_matched} watchlist matches so far")
+            if row_filter is not None:
+                if row_filter(tx):
+                    rows_matched += 1
+                    yield tx
+                continue
             if not terms:
                 rows_matched += 1
                 yield tx

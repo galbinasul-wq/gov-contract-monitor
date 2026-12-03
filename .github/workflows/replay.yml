@@ -13,6 +13,9 @@ on:
       end:
         description: 'End date (YYYY-MM-DD)'
         default: '2026-05-22'
+      registry_mode:
+        description: 'Company registry: on (include all NYSE/Nasdaq/OTC companies) or off (watchlist only)'
+        default: 'on'
 
 permissions:
   contents: read
@@ -31,4 +34,6 @@ jobs:
       - name: Replay
         env:
           PYTHONUNBUFFERED: '1'
+          SEC_USER_AGENT: ${{ secrets.SEC_USER_AGENT }}
+          REGISTRY_MODE: ${{ inputs.registry_mode || 'off' }}
         run: python monitor.py --replay "${{ inputs.start || '2026-05-20' }}" "${{ inputs.end || '2026-05-22' }}"
