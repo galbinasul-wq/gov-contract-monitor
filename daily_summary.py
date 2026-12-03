@@ -160,6 +160,8 @@ def build_summary(hours: int = 24) -> tuple[str, str]:
     lines.append(f"DoD scans in last {hours}h:        {dod_scan_count}")
     lines.append(f"DoD contracts inspected:          {dod_contracts}")
     lines.append(f"DoD watchlist-match alerts fired: {len(dod_alerts)}")
+    lines.append("Tiers: 🔴 Big Impact >=4.5% of mkt cap | 🟡 Important >=3% | "
+                 "🔵 Big Ticket >=$500M but <3% | 🟢 Regular >=1%")
     lines.append("")
     if not dod_alerts:
         lines.append("No DoD daily-contract alerts in this window.")
@@ -170,11 +172,12 @@ def build_summary(hours: int = 24) -> tuple[str, str]:
         by_tier: Dict[str, list] = {}
         for a in dod_alerts:
             by_tier.setdefault(a.get("tier") or "Regular", []).append(a)
-        for tier in ("Big Impact", "Important", "Regular"):
+        for tier in ("Big Impact", "Important", "Big Ticket", "Regular"):
             entries = by_tier.get(tier, [])
             if not entries:
                 continue
-            emoji = {"Big Impact": "🔴", "Important": "🟡", "Regular": "🟢"}[tier]
+            emoji = {"Big Impact": "🔴", "Important": "🟡", "Big Ticket": "🔵",
+                     "Regular": "🟢"}[tier]
             lines.append("-" * 78)
             lines.append(f"{emoji} {tier.upper()} ({len(entries)})")
             lines.append("-" * 78)
@@ -193,9 +196,11 @@ def build_summary(hours: int = 24) -> tuple[str, str]:
 
     # Header covers ALL monitors (the subject built above counted USAspending only).
     dod_big = sum(1 for a in dod_alerts if (a.get("tier") or "") == "Big Impact")
+    dod_ticket = sum(1 for a in dod_alerts if (a.get("tier") or "") == "Big Ticket")
     subject = (
         f"Daily summary -- {big + dod_big} big impact | "
-        f"DoD {len(dod_alerts)} ({dod_big} big), Form 4 {len(f4_alerts)}, "
+        f"DoD {len(dod_alerts)} ({dod_big} big impact, {dod_ticket} big ticket), "
+        f"Form 4 {len(f4_alerts)}, "
         f"8-K {len(sec_alerts)}, USAspending {big + important + regular}  ({now_str})"
     )
 

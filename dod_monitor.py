@@ -47,19 +47,22 @@ _ABSOLUTE_BIG_TICKET_USD = 500_000_000.0
 def _classify_tier(ratio_pct: float, amount: float) -> Optional[str]:
     """Return the tier label, or None if below the alert threshold.
 
-    Same thresholds as the gov bot, plus an absolute big-ticket floor:
-      >= 4.5%        -> 'Big Impact'   (or >= $500M absolute)
-      >= 3.0%        -> 'Important'
-      >= 1.0%        -> 'Regular'
+    Same % thresholds as the gov bot, plus a separate absolute-size tier:
+      >= 4.5%                 -> 'Big Impact'
+      >= 3.0%                 -> 'Important'
+      >= $500M (and < 3.0%)   -> 'Big Ticket'  (large in dollars, small vs. market cap)
+      >= 1.0%                 -> 'Regular'
     """
     big_pct = CONFIG.tier_big_impact_threshold * 100
     imp_pct = CONFIG.tier_important_threshold * 100
     mat_pct = CONFIG.material_ratio_threshold * 100
 
-    if amount >= _ABSOLUTE_BIG_TICKET_USD or ratio_pct >= big_pct:
+    if ratio_pct >= big_pct:
         return "Big Impact"
     if ratio_pct >= imp_pct:
         return "Important"
+    if amount >= _ABSOLUTE_BIG_TICKET_USD:
+        return "Big Ticket"
     if ratio_pct >= mat_pct:
         return "Regular"
     return None
@@ -93,7 +96,7 @@ def evaluate_contract(
         # Without a market cap we can't apply the % rule, but a very
         # large DoD contract is still alert-worthy on its own.
         if amount >= _ABSOLUTE_BIG_TICKET_USD:
-            tier = "Big Impact"
+            tier = "Big Ticket"
             ratio_pct = 0.0
         else:
             return None
