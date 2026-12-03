@@ -102,6 +102,10 @@ def load_alerts(since: datetime, db_path: Optional[str] = None) -> List[Dict[str
                     "fired_at": r["fired_at"],
                     "label": "1.01" if r.get("is_material_agreement") else "other item",
                     "amount": r.get("max_amount")})
+    for r in rows("SELECT * FROM registry_shadow_alerts"):
+        out.append({"source": "Registry", "ticker": r["ticker"], "company": r["company"],
+                    "fired_at": r["fired_at"], "label": f"{r.get('source','')} {r.get('tier','')}",
+                    "amount": r.get("amount")})
     for r in rows("SELECT * FROM form4_alert_history"):
         out.append({"source": "Form 4", "ticker": r["ticker"], "company": r["company"],
                     "fired_at": r["fired_at"], "label": r.get("signal_type") or "",
@@ -204,6 +208,7 @@ def build_report(alerts: List[Dict[str, Any]], since: datetime) -> tuple:
         ("DoD - ceiling / shared pool", lambda a: a["source"] == "DoD" and a.get("kind", "award") != "award"),
         ("SEC 8-K", lambda a: a["source"] == "SEC 8-K"),
         ("Form 4", lambda a: a["source"] == "Form 4"),
+        ("Registry matches (shadow, not sent)", lambda a: a["source"] == "Registry"),
     ]
     for name, pred in groups:
         g = [a for a in alerts if pred(a)]
@@ -272,9 +277,14 @@ def main() -> None:
     subject, body = build_report(alerts, since)
     print(subject)
     print(body)
+    import registry
+    r_subject, r_body = registry.weekly_review()
+    print(r_subject)
+    print(r_body)
     if args.send:
         import alerts as alerts_mod
         alerts_mod._deliver(subject, body)
+        alerts_mod._deliver(r_subject, r_body)
         alerts_mod.exit_if_undelivered()
 
 

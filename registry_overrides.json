@@ -1,0 +1,5 @@
+{
+  "_comment": "Corrections for registry matching. block: contractor/parent names that must never match. map: name -> ticker, forced.",
+  "block": [],
+  "map": {}
+}

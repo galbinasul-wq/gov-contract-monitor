@@ -33,6 +33,7 @@ from state import (
     record_dod_scan,
 )
 import alerts as alerts_mod
+import registry
 
 
 # Max number of daily articles to consider per run. The cron runs daily,
@@ -173,6 +174,13 @@ def run_once() -> None:
             wl = match_contractor_to_watchlist(
                 contract["contractor"], WATCHLIST
             )
+            if not wl and registry.MODE != "off":
+                wl = registry.match_company(contract["contractor"])
+                if wl and registry.MODE == "shadow":
+                    shadow = evaluate_contract(contract, wl)
+                    if shadow:
+                        registry.record_shadow_alert(key, "DoD", shadow, wl)
+                    continue
             if not wl:
                 continue
             matched += 1
