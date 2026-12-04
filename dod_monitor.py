@@ -111,12 +111,11 @@ def evaluate_contract(
     else:
         ratio_pct = (tier_amount / market_cap) * 100.0
         tier = _classify_tier(ratio_pct, tier_amount)
-        if tier is None and not watchlist_entry.get("include_when_large"):
-            return None
         if tier is None:
-            # include_when_large companies always get at least Regular
-            # tier on a real DoD signal, even when % is tiny.
-            tier = "Regular"
+            # Below 1% of market cap and below $500M: noise, even for
+            # include_when_large companies (that flag only widens the
+            # cap bands in the USAspending bot, never the thresholds).
+            return None
 
     return {
         "ticker": ticker,
