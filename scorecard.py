@@ -76,9 +76,10 @@ def _dod_amount_kind(row: Dict[str, Any]) -> str:
         return "award"
 
 
-def _dod_tier(r: Dict[str, Any], kind: str) -> str:
+def _dod_tier(r: Dict[str, Any], kind: str) -> Optional[str]:
     """Today's DoD tier rules applied to stored alerts, so alerts fired before
-    the Big Ticket split (3 Dec 2026) are grouped the same way as new ones."""
+    the Big Ticket split (3 Dec 2026) are grouped the same way as new ones.
+    None = the alert would not fire today (below 1% and not a $500M award)."""
     ratio = float(r.get("ratio_pct") or 0)
     if ratio >= CONFIG.tier_big_impact_threshold * 100:
         return "Big Impact"
@@ -86,7 +87,9 @@ def _dod_tier(r: Dict[str, Any], kind: str) -> str:
         return "Important"
     if kind == "award" and float(r.get("amount") or 0) >= 500_000_000:
         return "Big Ticket"
-    return "Regular"
+    if ratio >= CONFIG.material_ratio_threshold * 100:
+        return "Regular"
+    return None
 
 
 def load_alerts(since: datetime, db_path: Optional[str] = None) -> List[Dict[str, Any]]:
@@ -108,9 +111,12 @@ def load_alerts(since: datetime, db_path: Optional[str] = None) -> List[Dict[str
     for r in rows("SELECT * FROM dod_alert_history"):
         ann = _dod_announce_date(r.get("article_url") or "")
         kind = _dod_amount_kind(r)
+        tier = _dod_tier(r, kind)
+        if tier is None:
+            continue          # sub-1% alerts sent before 4 Dec 2026: not counted
         out.append({"source": "DoD", "ticker": r["ticker"], "company": r["company"],
                     "fired_at": r["fired_at"], "label": r.get("tier") or "",
-                    "tier": _dod_tier(r, kind),
+                    "tier": tier,
                     "amount": r.get("amount"), "kind": kind,
                     "announced": ann.isoformat() if ann else ""})
     for r in rows("SELECT * FROM sec_alert_history"):
