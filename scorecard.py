@@ -237,7 +237,7 @@ _TIERS = [
     ("Big Impact", "4.5%+ of company value"),
     ("Important", "3-4.5%"),
     ("Big Ticket", "$500M+, under 3%"),
-    ("Regular", "1-3%, or a large listed company"),
+    ("Regular", "1-3% of company value"),
 ]
 _TIERED_SOURCES = {"USAspending", "DoD", "Registry"}
 
