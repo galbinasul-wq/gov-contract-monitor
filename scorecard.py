@@ -323,13 +323,13 @@ def build_report(alerts: List[Dict[str, Any]], since: datetime) -> tuple:
 
 
 def build_followup(alerts: List[Dict[str, Any]], days: int = 10) -> tuple:
-    """Day-by-day: how far ahead of / behind the market each recent alert is."""
+    """Day-by-day: how much each recent alert's stock price has changed."""
     now = datetime.now(timezone.utc)
     recent = [a for a in alerts if a["fired_dt"] >= now - timedelta(days=days)]
-    lines = ["How the stock moved after each recent alert, compared with the whole US market "
-             "(S&P 500). Each number is percentage points ahead (+) or behind (-) the market, "
-             "counted from the last market close before the alert. Day 1 = the first trading "
-             "day after the alert; '...' = that day has not closed yet.", ""]
+    lines = ["How the stock price moved after each recent alert. Each number is the % change "
+             "of the stock's own price since the last market close before the alert "
+             "(no market comparison). Day 1 = the first trading day after the alert; "
+             "'...' = that day has not closed yet.", ""]
     if not recent:
         lines.append(f"No alerts in the last {days} days.")
     for a in sorted(recent, key=lambda a: a["fired_dt"], reverse=True):
@@ -342,7 +342,7 @@ def build_followup(alerts: List[Dict[str, Any]], days: int = 10) -> tuple:
         if not a.get("priced"):
             lines.append("   no price data for this stock")
             continue
-        cells = [f"day {h}: {a[f'excess_{h}d']:+.1f}" if f"excess_{h}d" in a else f"day {h}: ..."
+        cells = [f"day {h}: {a[f'ret_{h}d']:+.1f}%" if f"ret_{h}d" in a else f"day {h}: ..."
                  for h in (1, 2, 3, 4, 5)]
         lines.append("   " + " | ".join(cells))
     subject = f"Follow-up: how stocks moved after recent alerts ({now.date().isoformat()})"
