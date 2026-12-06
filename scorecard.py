@@ -1,13 +1,15 @@
 """Alert scorecard: how did the stock move after each alert?
 
 For every alert any pipeline has fired (USAspending, DoD, SEC 8-K, Form 4),
-this measures the share price reaction after the alert went out, against
-the S&P 500 (SPY):
+this measures the share price reaction after the alert went out. Reports
+show the stock's own price change (a trading strategy, not judged against
+the market); the S&P 500 (SPY) figures are kept only in the CSV:
 
     base   = last US close at or before the moment the alert fired
              (what you could still act on when the alert arrived)
     +1d / +5d / +20d = close N trading days later
-    excess = stock return - SPY return over the same days
+    ret    = stock price change since base
+    excess = stock return - SPY return over the same days (CSV only)
 
 Nothing is stored: the scorecard is recomputed from the alert history every
 time, so it always reflects the full record. It is sent weekly (scorecard.yml)
@@ -212,9 +214,9 @@ def measure(alerts: List[Dict[str, Any]], closes: Dict[str, Dict[date, float]]) 
 # ---------- report (plain language) ----------
 
 _INTRO = (
-    "How to read: each alert is compared with the S&P 500 (the whole US market), starting "
-    "from the last market close before the alert. Results are in percentage points.\n"
-    "  Beat market = share of alerts where the stock did better than the market\n"
+    "How to read: each result is the % change of the stock's own price since the last "
+    "market close before the alert (no market comparison).\n"
+    "  Went up = share of alerts where the stock price was higher than at the alert\n"
     "  Typical = the middle result (half of the alerts did better, half worse)\n"
     "  Average = the mean result (one big winner can pull it up)\n"
     "  Too few = fewer than 5 alerts measured, no figures yet\n"
@@ -245,9 +247,9 @@ _TIERED_SOURCES = {"USAspending", "DoD", "Registry"}
 def _stat(vals: List[float]) -> str:
     if len(vals) < _MIN_N_FOR_AVERAGE:
         return "too few"
-    beat = round(100 * sum(v > 0 for v in vals) / len(vals))
-    return (f"beat market {beat}%, typical {statistics.median(vals):+.1f}, "
-            f"average {statistics.mean(vals):+.1f}")
+    up = round(100 * sum(v > 0 for v in vals) / len(vals))
+    return (f"went up {up}%, typical {statistics.median(vals):+.1f}%, "
+            f"average {statistics.mean(vals):+.1f}%")
 
 
 _TIER_RANK = {"Big Impact": 0, "Important": 1, "Big Ticket": 2, "Regular": 3}
@@ -266,7 +268,7 @@ def _one_per_company_day(g: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
 
 
 def _vals(g: List[Dict[str, Any]], h: int) -> List[float]:
-    return [a[f"excess_{h}d"] for a in g if f"excess_{h}d" in a]
+    return [a[f"ret_{h}d"] for a in g if f"ret_{h}d" in a]
 
 
 def _amount_str(a: Dict[str, Any]) -> str:
@@ -276,7 +278,7 @@ def _amount_str(a: Dict[str, Any]) -> str:
 
 def build_report(alerts: List[Dict[str, Any]], since: datetime) -> tuple:
     now = datetime.now(timezone.utc)
-    measured = sum("excess_1d" in a for a in alerts)
+    measured = sum("ret_1d" in a for a in alerts)
     lines = [_INTRO, "", f"Alerts since {since.date().isoformat()}: {len(alerts)} ({measured} measured)", ""]
     for title, pred in _GROUPS:
         raw = [a for a in alerts if pred(a)]
@@ -305,11 +307,11 @@ def build_report(alerts: List[Dict[str, Any]], since: datetime) -> tuple:
             seen.add(key)
             big.append(a)
     if big:
-        lines.append("All Big Impact and Big Ticket alerts (points vs. market after 5 and 20 days):")
+        lines.append("All Big Impact and Big Ticket alerts (% price change after 5 and 20 days):")
         for a in sorted(big, key=lambda a: a["fired_dt"], reverse=True):
             kind = " ceiling" if a.get("kind") not in (None, "award") else ""
-            r5 = f"{a['excess_5d']:+.1f}" if "excess_5d" in a else "..."
-            r20 = f"{a['excess_20d']:+.1f}" if "excess_20d" in a else "..."
+            r5 = f"{a['ret_5d']:+.1f}%" if "ret_5d" in a else "..."
+            r20 = f"{a['ret_20d']:+.1f}%" if "ret_20d" in a else "..."
             lines.append(f"  {a['fired_dt']:%b %d %Y} {a['ticker']} {_amount_str(a)}{kind} "
                          f"({a['tier']}, {a['source']}): 5d {r5} | 20d {r20}")
         lines.append("")
