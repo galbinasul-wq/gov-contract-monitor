@@ -217,8 +217,7 @@ _INTRO = (
     "How to read: each result is the % change of the stock's own price since the last "
     "market close before the alert (no market comparison).\n"
     "  Went up = share of alerts where the stock price was higher than at the alert\n"
-    "  Typical = the middle result (half of the alerts did better, half worse)\n"
-    "  Average = the mean result (one big winner can pull it up)\n"
+    "  Avg if all trades executed = mean % change if every alert had been traded\n"
     "  Too few = fewer than 5 alerts measured, no figures yet\n"
     "Several alerts for the same company on the same day count once (the largest)."
 )
@@ -248,8 +247,7 @@ def _stat(vals: List[float]) -> str:
     if len(vals) < _MIN_N_FOR_AVERAGE:
         return "too few"
     up = round(100 * sum(v > 0 for v in vals) / len(vals))
-    return (f"went up {up}%, typical {statistics.median(vals):+.1f}%, "
-            f"average {statistics.mean(vals):+.1f}%")
+    return f"went up {up}%, avg if all trades executed {statistics.mean(vals):+.1f}%"
 
 
 _TIER_RANK = {"Big Impact": 0, "Important": 1, "Big Ticket": 2, "Regular": 3}
