@@ -20,7 +20,7 @@ concurrency:
 jobs:
   scan:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 50  # bulk download may wait up to 40 min in the USAspending queue
 
     steps:
       - name: Check out repo
