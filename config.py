@@ -62,7 +62,7 @@ class Config:
     # Max time we'll wait for USAspending's backend to generate the ZIP.
     # Empirically these complete in 30s-3min for a 7-day window. We poll
     # every 10s and give up after this many seconds.
-    bulk_download_max_wait_seconds: int = 600   # 10 minutes
+    bulk_download_max_wait_seconds: int = 2400  # 40 minutes: since Dec 2026 the USAspending queue often needs >10
 
     # Where to write the downloaded ZIP + extracted CSVs. Cleaned up at end
     # of each scan; the GitHub Actions runner provides ~14GB free space.

@@ -22,7 +22,7 @@ from watchlist import WATCHLIST
 from usaspending import fetch_recent_contracts, fetch_transactions_for_award, chunked
 from usaspending_bulk import fetch_recent_contracts_bulk
 from market_data import get_market_cap, cap_band
-from state import is_seen, mark_seen, record_alert, record_scan
+from state import is_seen, mark_seen, record_alert, record_scan, recent_scans
 import alerts as alerts_mod
 import registry
 from alerts import classify_tier
@@ -94,7 +94,18 @@ def _reject(reason: str) -> List[Dict[str, Any]]:
 def _check_scan_health(scanned: int, fired: int) -> Optional[str]:
     """Return the problem found (and send a health alert), or None."""
     problem = None
-    if _SCAN_ERROR:
+    if _SCAN_ERROR and "did not finish within" in _SCAN_ERROR:
+        # USAspending's queue was slow: their side, and the next run (7-day
+        # lookback) catches up. Only alert when it has lasted a whole day.
+        if any(s.get("candidates_scanned", 0) > 0 for s in recent_scans(24)):
+            print("  [info]  USAspending queue slow this run; a scan succeeded in the "
+                  "last 24h, so no health alert. Next run retries.")
+            return None
+        problem = ("USAspending has not delivered a download for over 24 hours "
+                   f"({_SCAN_ERROR}). Their download queue is down or very slow; "
+                   "each run retries and nothing is lost while the outage lasts "
+                   "less than 7 days.")
+    elif _SCAN_ERROR:
         problem = f"USAspending bulk download failed: {_SCAN_ERROR}"
     elif fired == 0 and scanned >= _MIN_CANDIDATES_FOR_HEALTH_CHECK:
         for reason, n in _REJECTED.items():
