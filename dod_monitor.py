@@ -124,6 +124,7 @@ def evaluate_contract(
         "amount_type": amount_type,
         "obligated_amount": obligated,
         "options_value": contract.get("options_value"),
+        "contract_kind": contract.get("contract_kind", ""),
         "market_cap": market_cap or 0,
         "ratio_pct": ratio_pct,
         "tier": tier,

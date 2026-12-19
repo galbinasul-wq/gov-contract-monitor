@@ -291,6 +291,61 @@ def extract_options_value(paragraph: str) -> Optional[float]:
     return _parse_dollar(inner) if inner else None
 
 
+_ORDINALS = {w: i for i, w in enumerate(
+    "first second third fourth fifth sixth seventh eighth ninth tenth eleventh twelfth".split(), 1)}
+_NUMBERS = {w: i for i, w in enumerate(
+    "one two three four five six seven eight nine ten eleven twelve".split(), 1)}
+
+
+def _count(word: str, table: Dict[str, int]) -> Optional[int]:
+    word = word.lower()
+    if word in table:
+        return table[word]
+    m = re.match(r"(\d+)", word)
+    return int(m.group(1)) if m else None
+
+
+_OPTION_YEAR_RE = re.compile(
+    r"exercis\w*\s+(?:the\s+|an?\s+)?(\w+)\s+of\s+(\w+)\s+(?:[\w-]+\s+){0,3}options?", re.I)
+_OPTION_NUM_RE = re.compile(r"option\s+(?:year|period)\s+(\w+)", re.I)
+
+
+def classify_contract_kind(paragraph: str) -> str:
+    """What kind of deal the announcement is, in plain words.
+
+    New money vs. an expected continuation matters for trading: a yearly
+    option renewal of a long-running contract is usually already priced in.
+    """
+    low = paragraph.lower()
+    if re.search(r"exercis\w*\s+(?:[\w-]+\s+){0,6}options?", low):   # a new contract also
+        # *mentions* option periods; only an exercise is a renewal
+        m = _OPTION_YEAR_RE.search(paragraph)
+        if m:
+            n, total = _count(m.group(1), _ORDINALS), _count(m.group(2), _NUMBERS)
+            if n and total:
+                return (f"RENEWAL -- option {n} of {total} on an existing contract "
+                        "(recurring, usually expected)")
+        m = _OPTION_NUM_RE.search(paragraph)
+        if m and (_count(m.group(1), _NUMBERS) or _count(m.group(1), _ORDINALS)):
+            n = _count(m.group(1), _NUMBERS) or _count(m.group(1), _ORDINALS)
+            return f"RENEWAL -- option {n} on an existing contract (recurring, usually expected)"
+        return "RENEWAL -- option exercised on an existing contract (usually expected)"
+    if "definitiz" in low:
+        return "DEFINITIZATION -- final price for work already under way"
+    if re.search(r"\bextend(?:s|ed|ing)?\s+(?:the\s+)?(?:[\w-]+\s+){0,2}(?:period|contract|services?)\b", low) \
+            or re.search(r"\bbridge\s+(?:contract|extension|award|action)|\b\w+\s+bridge\s+for\b", low) \
+            or re.search(r"\bextension\s+of\s+(?:the\s+)?(?:contract|period|services?)\b|\b[\w-]+-month\s+extension\b", low):
+        return "EXTENSION of an existing contract (usually expected)"
+    if "follow-on" in low:
+        return "FOLLOW-ON -- successor to an earlier contract"
+    if re.search(r"\b(?:task|delivery|call)\s+order\b", low) or "basic ordering agreement" in low \
+            or re.search(r"awarded an?\s+(?:estimated\s+)?(?:\$[\d,.]+\s+)?(?:[\w-]+\s+){0,3}order\b", low):
+        return "ORDER under an existing contract"
+    if "modification" in low or "previously awarded" in low:
+        return "ADD-ON -- change to an existing contract"
+    return "NEW contract"
+
+
 def _extract_contractor(paragraph: str) -> str:
     """Best-effort contractor name = text up to the first comma.
 
@@ -353,6 +408,7 @@ def parse_dod_article(html_text: str, article_url: str) -> List[Dict[str, Any]]:
             "amount_type": classify_amount(p, dollar_match),
             "obligated_amount": extract_obligated(p),
             "options_value": extract_options_value(p),
+            "contract_kind": classify_contract_kind(p),
             "contract_id": contract_id,
             "award_date": award_date,
             "description": p[:1200],
