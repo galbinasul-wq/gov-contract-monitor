@@ -131,6 +131,9 @@ class Registry:
         tokens = core.split()
         for n in range(len(tokens) - 1, 0, -1):     # longest registry name first
             prefix = " ".join(tokens[:n])
+            if prefix in self.forced:               # a corrected brand covers its subsidiaries
+                e = self.by_ticker.get(self.forced[prefix])
+                return dict(e, matched_as=name, rule="override") if e else None
             if n == 1 and (prefix in _GENERIC or len(prefix) < _MIN_SINGLE_WORD
                            or tokens[1] not in _DIVISION_WORDS):
                 break
@@ -162,10 +165,61 @@ def get_registry() -> Optional[Registry]:
                 overrides = json.load(f)
         _registry = Registry(rows, overrides)
         print(f"  [registry] {len(_registry)} listed companies loaded (mode: {MODE})")
+        _correct_history(_registry)
     except Exception as e:
         _load_error = str(e)[:300]
         print(f"::warning::[registry] could not load SEC company list: {_load_error}")
     return _registry
+
+
+def _history_tier(source: str, amount: float, ratio_pct: float) -> Optional[str]:
+    """Same thresholds as the pipelines; None = would not have alerted."""
+    if ratio_pct >= CONFIG.tier_big_impact_threshold * 100:
+        return "Big Impact"
+    if ratio_pct >= CONFIG.tier_important_threshold * 100:
+        return "Important"
+    if source == "DoD" and amount >= 500_000_000:
+        return "Big Ticket"
+    if ratio_pct >= CONFIG.material_ratio_threshold * 100:
+        return "Regular"
+    return None
+
+
+def _correct_history(reg: "Registry") -> None:
+    """Apply registry_overrides.json to alerts already recorded: a blocked
+    name's alerts are dropped; a re-mapped name's alerts move to the right
+    company, re-measured against its market cap (dropped if below threshold)."""
+    if not (reg.blocked or reg.forced):
+        return
+    try:
+        with _db() as con:
+            rows = con.execute("SELECT key, source, ticker, matched_as, amount "
+                               "FROM registry_shadow_alerts").fetchall()
+            for key, source, ticker, as_name, amount in rows:
+                core = normalize(as_name or "")
+                hit = reg.match(as_name or "")
+                if core in reg.blocked or (hit is None and any(
+                        " ".join(core.split()[:n]) in reg.blocked for n in range(1, len(core.split())))):
+                    con.execute("DELETE FROM registry_shadow_alerts WHERE key = ?", (key,))
+                    print(f"  [registry] correction: dropped past alert {key} ('{as_name}' is blocked)")
+                    continue
+                if not hit or hit.get("rule") != "override" or hit["ticker"] == ticker:
+                    continue
+                from market_data import get_market_cap
+                cap = get_market_cap(hit["ticker"])
+                if not cap:
+                    continue                     # retry on a later run
+                ratio = float(amount or 0) / cap * 100
+                tier = _history_tier(source, float(amount or 0), ratio)
+                if tier is None:
+                    con.execute("DELETE FROM registry_shadow_alerts WHERE key = ?", (key,))
+                else:
+                    con.execute("UPDATE registry_shadow_alerts SET ticker=?, company=?, rule='override', "
+                                "tier=?, ratio_pct=? WHERE key=?", (hit["ticker"], hit["name"], tier, ratio, key))
+                print(f"  [registry] correction: past alert {key} '{as_name}' {ticker} -> "
+                      f"{hit['ticker']} ({tier or 'below threshold, dropped'}, {ratio:.2f}%)")
+    except Exception as e:
+        print(f"::warning::[registry] could not apply corrections to past alerts: {e}")
 
 
 # ---------- learned aliases + shadow alerts (state DB) ----------
@@ -213,6 +267,9 @@ def alias_match(name: str) -> Optional[Dict[str, Any]]:
     ticker = _alias_map().get(core)
     if not ticker or core in reg.blocked:
         return None
+    forced = reg.match(name)
+    if forced and forced.get("rule") == "override":
+        return forced                            # a correction beats a learned alias
     e = reg.by_ticker.get(ticker)
     return dict(e, matched_as=name, rule="alias") if e else None
 
