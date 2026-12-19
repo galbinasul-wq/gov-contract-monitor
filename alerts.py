@@ -432,6 +432,26 @@ _DOD_AMOUNT_NOTE = {
     "multiple_award": "SHARED -- one pool for several companies",
 }
 
+# Plain-language meaning of each contract-type label (dod_news.classify_contract_kind).
+_DOD_KIND_MEANING = {
+    "NEW": "a newly awarded contract -- the most likely to be news to the market",
+    "RENEWAL": "the government used an option already written into an existing contract "
+               "(for example the next year of a multi-year deal); planned in advance",
+    "ORDER": "a purchase placed under a contract the company already holds; the framework "
+             "was announced earlier, this is the actual order",
+    "ADD-ON": "a change to an existing contract: more work, more quantity or more money",
+    "EXTENSION": "more time added to an existing contract so the work continues",
+    "DEFINITIZATION": "the final price agreed for work that started before the price was "
+                      "fixed; the work itself is not new",
+    "FOLLOW-ON": "a new contract that continues the work of an earlier one",
+}
+
+
+def _dod_kind_meaning(kind: str) -> str:
+    first = (kind or "").split()[0] if kind else ""
+    return _DOD_KIND_MEANING.get(first, "")
+
+
 def _format_dod_message(alert: dict) -> str:
     tier = alert.get("tier", "Regular")
     tier_emoji = {"Big Impact": "🔴", "Important": "🟡", "Big Ticket": "🔵",
@@ -467,6 +487,8 @@ def _format_dod_message(alert: dict) -> str:
         f"  Announced as:     {alert.get('contractor_as_announced','')}\n"
         f"  Service:          {alert.get('service','UNKNOWN')}\n"
         f"  Contract type:    {alert.get('contract_kind') or '(not recognised)'}\n"
+        + (f"  What it means:    {_dod_kind_meaning(alert.get('contract_kind'))}\n"
+           if _dod_kind_meaning(alert.get('contract_kind')) else "") +
         f"{date_lines}"
         f"  Contract amount:  ${amt:,.0f}{'   ' + amount_note if amount_note else ''}\n"
         f"  Obligated now:    {obligated_str}\n"
