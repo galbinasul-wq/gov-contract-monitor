@@ -424,7 +424,7 @@ _DOD_TIER_NOTE = {
     "Big Impact": "(>=4.5% of market cap)",
     "Important":  "(>=3% of market cap)",
     "Big Ticket": "(contract >=$500M, but <3% of market cap)",
-    "Regular":    "(>=1% of market cap, or always-include watchlist name)",
+    "Regular":    "(>=1% of market cap)",
 }
 
 _DOD_AMOUNT_NOTE = {
@@ -466,6 +466,7 @@ def _format_dod_message(alert: dict) -> str:
         f"  Company:          [{alert['ticker']}]  {alert['company']}\n"
         f"  Announced as:     {alert.get('contractor_as_announced','')}\n"
         f"  Service:          {alert.get('service','UNKNOWN')}\n"
+        f"  Contract type:    {alert.get('contract_kind') or '(not recognised)'}\n"
         f"{date_lines}"
         f"  Contract amount:  ${amt:,.0f}{'   ' + amount_note if amount_note else ''}\n"
         f"  Obligated now:    {obligated_str}\n"

@@ -25,3 +25,5 @@ jobs:
         run: python test_form4.py
       - name: 8-K classifier (B11)
         run: python test_sec_classifier.py
+      - name: DoD contract type
+        run: python test_dod_kind.py
