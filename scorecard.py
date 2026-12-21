@@ -345,12 +345,12 @@ def build_followup(alerts: List[Dict[str, Any]], days: int = 10) -> tuple:
         cells = [f"day {h}: {a[f'ret_{h}d']:+.1f}%" if f"ret_{h}d" in a else f"day {h}: ..."
                  for h in (1, 2, 3, 4, 5)]
         lines.append("   " + " | ".join(cells))
-    subject = f"Follow-up: how stocks moved after recent alerts ({now.date().isoformat()})"
+    subject = f"Weekly follow-up: how stocks moved after each alert ({now.date().isoformat()})"
     return subject, "\n".join(lines)
 
 
 def recent_followup(days: int = 10) -> Optional[tuple]:
-    """Used by the daily summary. None if there is nothing to report."""
+    """Follow-up for an ad-hoc run. None if there is nothing to report."""
     since = datetime.now(timezone.utc) - timedelta(days=days)
     alerts = load_alerts(since)
     if not alerts:
@@ -387,6 +387,11 @@ def main() -> None:
     subject, body = build_report(alerts, since)
     print(subject)
     print(body)
+    # Day-by-day moves of the last two weeks' alerts: last week's are complete
+    # (days 1-5), this week's show the days that have closed so far.
+    f_subject, f_body = build_followup(alerts, days=14)
+    print(f_subject)
+    print(f_body)
     import registry
     r_subject, r_body = registry.weekly_review()
     print(r_subject)
@@ -394,6 +399,7 @@ def main() -> None:
     if args.send:
         import alerts as alerts_mod
         alerts_mod._deliver(subject, body)
+        alerts_mod._deliver(f_subject, f_body)
         alerts_mod._deliver(r_subject, r_body)
         alerts_mod.exit_if_undelivered()
 

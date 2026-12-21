@@ -227,16 +227,8 @@ def main() -> None:
     print()
     print(body)
     send_summary_email(subject, body)
-    # Day-by-day follow-up of recent alerts (own message; never blocks the summary).
-    try:
-        import scorecard
-        from alerts import _deliver
-        follow = scorecard.recent_followup(days=10)
-        if follow:
-            print(follow[0]); print(follow[1])
-            _deliver(*follow)
-    except Exception as e:
-        print(f"::warning::[summary] follow-up skipped: {e}")
+    # The day-by-day follow-up of recent alerts goes out weekly with the
+    # Monday scorecard (scorecard.py), not here.
 
 
 if __name__ == "__main__":
