@@ -307,6 +307,13 @@ def record_shadow_alert(key: str, source: str, alert: Dict[str, Any], entry: Dic
 
 # ---------- Monday review ----------
 
+def sendable(hit: Dict[str, Any]) -> bool:
+    """Prefix matches ('Merlin International' -> Merlin, Inc.) were wrong 3 times
+    out of 3 by Dec 2026, so they are recorded for the weekly review but not
+    sent. Confirming one in registry_overrides.json ('map') makes it sendable."""
+    return (hit or {}).get("rule") != "prefix"
+
+
 def weekly_review(days: int = 7) -> tuple:
     """New company mappings and would-be alerts, for a human to check."""
     since = (datetime.now(timezone.utc).timestamp() - days * 86400)
@@ -319,7 +326,8 @@ def weekly_review(days: int = 7) -> tuple:
             "SELECT name_core, ticker, company, times_seen FROM entity_aliases "
             "WHERE first_seen >= ? ORDER BY times_seen DESC", (since_iso,)).fetchall()
         total_aliases = con.execute("SELECT COUNT(*) FROM entity_aliases").fetchone()[0]
-    sent_note = ("These were sent to you marked NEW COMPANY." if MODE == "notify"
+    sent_note = ("These were sent to you marked NEW COMPANY, except the ones marked "
+                 "'partial name, not sent': confirm those before they count." if MODE == "notify"
                  else "None of these were sent as alerts.")
     lines = ["Companies outside our hand-picked list, recognised automatically from the SEC list "
              "of all companies on NYSE, Nasdaq and OTC. Please check that each company name below "
@@ -328,7 +336,8 @@ def weekly_review(days: int = 7) -> tuple:
     for fired, src, tkr, comp, as_name, rule, tier, amt, ratio in shadow[-25:]:
         lines.append(f"  {fired[:10]} {src:<11} [{tkr}] {comp[:30]}  ${float(amt or 0):,.0f} "
                      f"{float(ratio or 0):.2f}% {tier}")
-        lines.append(f"      matched '{as_name[:60]}' ({rule})")
+        how = "partial name, not sent" if rule == "prefix" else rule
+        lines.append(f"      matched '{as_name[:60]}' ({how})")
     lines.append("")
     lines.append(f"New links 'subsidiary name -> listed parent company' learned this week: "
                  f"{len(aliases)} (total {total_aliases})")
