@@ -126,7 +126,7 @@ def load_alerts(since: datetime, db_path: Optional[str] = None) -> List[Dict[str
                     "fired_at": r["fired_at"],
                     "label": "1.01" if r.get("is_material_agreement") else "other item",
                     "amount": r.get("max_amount")})
-    for r in rows("SELECT * FROM registry_shadow_alerts"):
+    for r in rows("SELECT * FROM registry_shadow_alerts WHERE rule != 'prefix'"):  # unconfirmed partial-name matches are not sent
         out.append({"source": "Registry", "ticker": r["ticker"], "company": r["company"],
                     "fired_at": r["fired_at"], "label": f"{r.get('source','')} {r.get('tier','')}",
                     "tier": r.get("tier") or "Regular",

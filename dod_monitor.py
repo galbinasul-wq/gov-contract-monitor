@@ -181,7 +181,7 @@ def run_once() -> None:
                     if shadow:
                         shadow["registry"] = wl
                         new = registry.record_shadow_alert(key, "DoD", shadow, wl)
-                        if new and registry.MODE == "notify":
+                        if new and registry.MODE == "notify" and registry.sendable(wl):
                             alerts_mod.dispatch_dod(shadow)
                             fired += 1
                     continue

@@ -389,7 +389,7 @@ def run_once() -> None:
             key = _dedup_key(alert)
             if alert.get("registry") and registry.MODE in ("shadow", "notify"):
                 new = registry.record_shadow_alert(key, "USAspending", alert, alert["registry"])
-                if new and registry.MODE == "notify":
+                if new and registry.MODE == "notify" and registry.sendable(alert["registry"]):
                     alerts_mod.dispatch(alert)
                     fired += 1
                 continue
