@@ -463,8 +463,8 @@ def _fetch_wayback_snapshot(
         r.raise_for_status()
         data = r.json()
     except Exception as e:
-        print(f"  [warn] Wayback availability lookup failed: {e}")
-        return None, None
+        print(f"  [warn] Wayback availability lookup failed: {e}; trying the archive directly")
+        return _fetch_wayback_direct(article_url, min_timestamp, headers)
 
     closest = (data.get("archived_snapshots") or {}).get("closest") or {}
     if not closest.get("available"):
@@ -496,6 +496,28 @@ def _fetch_wayback_snapshot(
     except Exception as e:
         print(f"  [warn] Wayback raw fetch failed: {e}")
         return None, None
+
+
+def _fetch_wayback_direct(article_url: str, min_timestamp: Optional[str],
+                          headers: Dict[str, str]) -> Tuple[Optional[str], Optional[str]]:
+    """Second route when the availability API is down: web.archive.org itself
+    redirects a request for 'now' to the newest snapshot."""
+    now_ts = datetime.now(timezone.utc).strftime("%Y%m%d%H%M%S")
+    try:
+        r = requests.get(f"https://web.archive.org/web/{now_ts}id_/{article_url}",
+                         headers=headers, timeout=CONFIG.request_timeout_seconds)
+    except Exception as e:
+        print(f"  [warn] Wayback direct fetch failed: {e}")
+        return None, None
+    m = re.search(r"/web/(\d{14})", r.url)
+    snap_ts = m.group(1) if m else None
+    if r.status_code != 200 or not snap_ts or len(r.text) < 1000:
+        print(f"  [warn] Wayback direct fetch returned HTTP {r.status_code}")
+        return None, None
+    if min_timestamp and snap_ts < min_timestamp:
+        print(f"  [info] Wayback snapshot {snap_ts} predates the article; skipping")
+        return None, None
+    return r.text, snap_ts
 
 
 # ---------- Public fetch (direct + fallback) --------------------------------
