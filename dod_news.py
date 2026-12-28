@@ -174,7 +174,16 @@ def fetch_recent_daily_articles(max_days: int = 20) -> List[Dict[str, Any]]:
         pub   = (item.findtext("pubDate") or "").strip()
         if not link:
             continue
-        items.append({"title": title, "url": link, "pubdate": pub})
+        # Some feeds carry the whole article: in <description> or in
+        # <content:encoded>. When present, it is the same-day text.
+        body = ""
+        for child in item:
+            if child.tag == "description" or child.tag.endswith("}encoded"):
+                if len(child.text or "") > len(body):
+                    body = child.text or ""
+        items.append({"title": title, "url": link, "pubdate": pub, "body": body})
+    if items:
+        print(f"  [info] RSS item text length: {', '.join(str(len(i['body'])) for i in items[:7])}")
     return items
 
 
@@ -537,21 +546,29 @@ def fetch_article_contracts(article: Dict[str, Any]) -> List[Dict[str, Any]]:
     text: Optional[str] = None
     source = "failed"
 
+    # --- Path 0: the article text carried in the official RSS feed ---
+    body = article.get("body") or ""
+    if len(body) > 1000:
+        rss_contracts = parse_dod_article(body, article_url)
+        if rss_contracts:
+            text, source = body, "rss"
+
     # --- Path 1: direct from war.gov ---
-    try:
-        r = _get_session().get(
-            article_url, timeout=CONFIG.request_timeout_seconds
-        )
-        if r.status_code == 200 and len(r.text) > 1000:
-            text = r.text
-            source = "direct"
-        else:
-            print(
-                f"  [info] direct fetch from war.gov returned "
-                f"HTTP {r.status_code} for {article_url}; trying Wayback"
+    if text is None:
+        try:
+            r = _get_session().get(
+                article_url, timeout=CONFIG.request_timeout_seconds
             )
-    except Exception as e:
-        print(f"  [info] direct fetch from war.gov failed ({e}); trying Wayback")
+            if r.status_code == 200 and len(r.text) > 1000:
+                text = r.text
+                source = "direct"
+            else:
+                print(
+                    f"  [info] direct fetch from war.gov returned "
+                    f"HTTP {r.status_code} for {article_url}; trying Wayback"
+                )
+        except Exception as e:
+            print(f"  [info] direct fetch from war.gov failed ({e}); trying Wayback")
 
     # --- Path 2: Wayback Machine fallback ---
     if text is None:
