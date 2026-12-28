@@ -133,6 +133,13 @@ def _conn() -> sqlite3.Connection:
         if _col not in _dod_cols:
             conn.execute(f"ALTER TABLE dod_alert_history ADD COLUMN {_col} {_typ}")
     conn.execute("""
+        CREATE TABLE IF NOT EXISTS dod_parsed_articles (
+            url        TEXT PRIMARY KEY,
+            contracts  INTEGER NOT NULL,
+            parsed_at  TEXT NOT NULL
+        )
+    """)
+    conn.execute("""
         CREATE TABLE IF NOT EXISTS dod_scan_log (
             scan_at        TEXT PRIMARY KEY,
             articles       INTEGER NOT NULL,
@@ -451,6 +458,19 @@ def recent_dod_alerts(hours: int = 24) -> List[Dict[str, Any]]:
             (cutoff,),
         )
         return [dict(r) for r in cur.fetchall()]
+
+
+def mark_dod_article_parsed(url: str, contracts: int) -> None:
+    with _conn() as c:
+        c.execute(
+            "INSERT OR REPLACE INTO dod_parsed_articles (url, contracts, parsed_at) VALUES (?, ?, ?)",
+            (url, contracts, datetime.now(timezone.utc).isoformat()),
+        )
+
+
+def is_dod_article_parsed(url: str) -> bool:
+    with _conn() as c:
+        return c.execute("SELECT 1 FROM dod_parsed_articles WHERE url = ?", (url,)).fetchone() is not None
 
 
 def record_dod_scan(articles: int, contracts: int, alerts: int) -> None:

@@ -31,6 +31,7 @@ from state import (
     mark_seen_dod_contract,
     record_dod_alert,
     record_dod_scan,
+    mark_dod_article_parsed, is_dod_article_parsed,
 )
 import alerts as alerts_mod
 import registry
@@ -156,6 +157,7 @@ def run_once() -> None:
     contracts_seen = 0
     matched = 0
     fired = 0
+    unread_old = []        # articles never read, published more than 3 days ago
 
     for art in articles:
         url = art["url"]
@@ -163,7 +165,11 @@ def run_once() -> None:
             entries = fetch_article_contracts(art)
         except Exception as e:
             print(f"  [warn] failed to parse {url}: {e}")
-            continue
+            entries = []
+        if entries:
+            mark_dod_article_parsed(url, len(entries))
+        elif not is_dod_article_parsed(url) and _age_days(art.get("pubdate", "")) > 3:
+            unread_old.append(url)
         for contract in entries:
             contracts_seen += 1
             key = _dedup_key(contract)
@@ -202,13 +208,30 @@ def run_once() -> None:
         f"  -> {len(articles)} articles, {contracts_seen} contracts seen, "
         f"{matched} matched watchlist, {fired} alerts fired"
     )
-    # B5: articles listed but not one contract parsed = fetch or parser broken.
-    if articles and contracts_seen == 0:
+    # B5: war.gov blocks GitHub (HTTP 403), so articles are read from the
+    # Wayback Machine, which archives them 1-2 days after publication and is
+    # sometimes briefly down. A failed run is normal when every article was
+    # already read before; alert only when an article stays unread for more
+    # than 3 days after publication (a real outage or a page layout change).
+    if unread_old:
         alerts_mod.send_health_alert(
             "DoD",
-            f"{len(articles)} daily articles were listed but 0 contracts were parsed "
-            "(war.gov and Wayback both failed, or the page layout changed).",
+            f"{len(unread_old)} daily contract article(s) published more than 3 days ago "
+            "could still not be read (war.gov blocked and Wayback unavailable, or the "
+            "page layout changed). Contracts in them have not been checked: "
+            + ", ".join(u.rstrip("/").rsplit("/", 1)[-1] for u in unread_old[:5]),
         )
+    elif articles and contracts_seen == 0:
+        print("  [info] no article could be read this run, but all were read on "
+              "earlier runs (or are too new for Wayback): nothing missed")
+
+
+def _age_days(pubdate: str) -> float:
+    try:
+        from email.utils import parsedate_to_datetime
+        return (datetime.now(timezone.utc) - parsedate_to_datetime(pubdate)).total_seconds() / 86400
+    except Exception:
+        return 0.0
 
 
 def main() -> None:
