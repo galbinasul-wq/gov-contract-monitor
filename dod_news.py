@@ -548,12 +548,17 @@ def fetch_article_contracts(article: Dict[str, Any]) -> List[Dict[str, Any]]:
 
     # --- Path 0: the article text carried in the official RSS feed ---
     body = article.get("body") or ""
-    if len(body) > 200:                 # the RSS teaser is ~90 chars; a real article is longer
+    # The RSS teaser is ~90 chars; a real article is longer. Email text is
+    # always the whole article, whatever its length.
+    if len(body) > 200 or (body and article.get("body_source") == "email"):
         rss_contracts = parse_dod_article(body, article_url)
         if rss_contracts:
             text, source = body, article.get("body_source", "rss")
 
     # --- Path 1: direct from war.gov ---
+    if text is None and not article_url.startswith("http"):
+        print(f"  [warn] no contract found in the text of {article_url}")
+        return []
     if text is None:
         try:
             r = _get_session().get(

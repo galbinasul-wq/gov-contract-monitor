@@ -59,6 +59,7 @@ function forwardContractsEmails() {
 function toText(html) {
   let t = html.replace(/<(script|style)[\s\S]*?<\/\1>/gi, '')
               .replace(/<br\s*\/?>/gi, '\n')
+              .replace(/<(p|div|tr|li|h\d|table)[\s>]/gi, m => '\n' + m)
               .replace(/<\/(p|div|tr|li|h\d|table)>/gi, '\n')
               .replace(/<[^>]+>/g, '')
               .replace(/&nbsp;/g, ' ').replace(/&amp;/g, '&').replace(/&#36;|&dollar;/g, '$')
