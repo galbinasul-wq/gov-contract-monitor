@@ -140,19 +140,22 @@ def evaluate_contract(
     }
 
 
-def run_once() -> None:
+def run_once(articles: Optional[list] = None) -> None:
     started = datetime.now(timezone.utc).isoformat()
     print(f"[{started}] Polling Department of War daily contracts...")
 
-    try:
-        articles = fetch_recent_daily_articles(max_days=_MAX_ARTICLES_PER_RUN)
-    except Exception as e:
-        print(f"  [error] could not fetch DoD RSS feed: {e}")
-        record_dod_scan(0, 0, 0)
-        alerts_mod.send_health_alert("DoD", f"Could not fetch the war.gov RSS feed: {str(e)[:300]}")
-        return
+    from_email = articles is not None
+    if not from_email:
+        try:
+            articles = fetch_recent_daily_articles(max_days=_MAX_ARTICLES_PER_RUN)
+        except Exception as e:
+            print(f"  [error] could not fetch DoD RSS feed: {e}")
+            record_dod_scan(0, 0, 0)
+            alerts_mod.send_health_alert("DoD", f"Could not fetch the war.gov RSS feed: {str(e)[:300]}")
+            return
 
-    print(f"  [progress] {len(articles)} daily-roundup article(s) in feed")
+    print(f"  [progress] {len(articles)} daily-roundup article(s) "
+          f"{'from the official email' if from_email else 'in feed'}")
 
     contracts_seen = 0
     matched = 0
@@ -213,7 +216,12 @@ def run_once() -> None:
     # sometimes briefly down. A failed run is normal when every article was
     # already read before; alert only when an article stays unread for more
     # than 3 days after publication (a real outage or a page layout change).
-    if unread_old:
+    if from_email and contracts_seen == 0:
+        alerts_mod.send_health_alert(
+            "DoD", "The daily contracts email arrived but no contract could be read from it "
+                   "(the email layout may have changed). The regular scan will still pick "
+                   "the article up from the archive.")
+    elif unread_old:
         alerts_mod.send_health_alert(
             "DoD",
             f"{len(unread_old)} daily contract article(s) published more than 3 days ago "
@@ -239,8 +247,25 @@ def main() -> None:
         description="Monitor Department of War daily contract announcements."
     )
     p.add_argument("--once", action="store_true", help="Run one scan and exit.")
-    p.parse_args()
-    run_once()
+    p.add_argument("--email", action="store_true",
+                   help="Parse the official contracts email passed in DOD_EMAIL_* env vars.")
+    args = p.parse_args()
+    if args.email:
+        run_once(articles=[_article_from_email()])
+    else:
+        run_once()
+
+
+def _article_from_email() -> Dict[str, Any]:
+    """The war.gov 'Contract Announcements' email, forwarded by the Gmail
+    Apps Script (tools/dod_email_forwarder.gs) as gzip+base64 plain text."""
+    import base64, gzip, os
+    body = gzip.decompress(base64.b64decode(os.environ["DOD_EMAIL_BODY_GZ_B64"])).decode("utf-8")
+    url = os.environ.get("DOD_EMAIL_URL", "").strip()
+    subject = os.environ.get("DOD_EMAIL_SUBJECT", "").strip()
+    print(f"  [email] '{subject}' ({len(body)} chars) {url}")
+    return {"title": subject, "url": url or f"email:{subject}",
+            "pubdate": os.environ.get("DOD_EMAIL_DATE", ""), "body": body, "body_source": "email"}
 
 
 if __name__ == "__main__":

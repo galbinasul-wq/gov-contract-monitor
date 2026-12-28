@@ -1,0 +1,84 @@
+name: DoD Contracts Email (same day)
+
+# Started by the Gmail Apps Script (tools/dod_email_forwarder.gs) a few
+# minutes after war.gov's official "Contract Announcements" email arrives
+# (~5pm ET). The email carries the full article, so alerts go out the same
+# evening instead of waiting 1-2 days for the Wayback Machine copy. The
+# regular scan still runs and skips contracts already handled here.
+
+on:
+  workflow_dispatch:
+    inputs:
+      subject:
+        description: 'Email subject'
+        required: true
+      article_url:
+        description: 'war.gov article link from the email'
+        required: false
+      email_date:
+        description: 'Email date (RFC 2822)'
+        required: false
+      body_gz_b64:
+        description: 'Email text, gzip + base64'
+        required: true
+
+permissions:
+  contents: write
+
+concurrency:
+  group: monitor
+  cancel-in-progress: false
+
+jobs:
+  scan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - name: Check out repo
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: 'pip'
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Read the contracts email
+        env:
+          PYTHONUNBUFFERED: '1'
+          EMAIL_SMTP_HOST: smtp.gmail.com
+          EMAIL_SMTP_PORT: '587'
+          EMAIL_USERNAME: ${{ secrets.EMAIL_USERNAME }}
+          EMAIL_PASSWORD: ${{ secrets.EMAIL_PASSWORD }}
+          EMAIL_TO:       ${{ secrets.EMAIL_TO }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          RESEND_API_KEY: ${{ secrets.RESEND_API_KEY }}
+          SEC_USER_AGENT: ${{ secrets.SEC_USER_AGENT }}
+          REGISTRY_MODE: notify
+          DOD_EMAIL_SUBJECT: ${{ inputs.subject }}
+          DOD_EMAIL_URL: ${{ inputs.article_url }}
+          DOD_EMAIL_DATE: ${{ inputs.email_date }}
+          DOD_EMAIL_BODY_GZ_B64: ${{ inputs.body_gz_b64 }}
+        run: python dod_monitor.py --email
+
+      - name: Commit updated state (if changed)
+        run: |
+          git config user.name  "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git pull --rebase --autostash origin main || true
+          if [ -f monitor_state.db ]; then
+            git add monitor_state.db
+            if git diff --staged --quiet; then
+              echo "State file unchanged; nothing to commit."
+            else
+              git commit -m "state: DoD contracts email ($(date -u '+%Y-%m-%d %H:%M UTC'))"
+              git push
+            fi
+          else
+            echo "No state file yet (no alerts fired this run). Nothing to commit."
+          fi

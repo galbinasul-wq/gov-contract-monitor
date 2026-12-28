@@ -548,10 +548,10 @@ def fetch_article_contracts(article: Dict[str, Any]) -> List[Dict[str, Any]]:
 
     # --- Path 0: the article text carried in the official RSS feed ---
     body = article.get("body") or ""
-    if len(body) > 1000:
+    if len(body) > 200:                 # the RSS teaser is ~90 chars; a real article is longer
         rss_contracts = parse_dod_article(body, article_url)
         if rss_contracts:
-            text, source = body, "rss"
+            text, source = body, article.get("body_source", "rss")
 
     # --- Path 1: direct from war.gov ---
     if text is None:
