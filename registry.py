@@ -193,6 +193,15 @@ def _correct_history(reg: "Registry") -> None:
         return
     try:
         with _db() as con:
+            for core, ticker in con.execute("SELECT name_core, ticker FROM entity_aliases").fetchall():
+                hit = reg.match(core)
+                if core in reg.blocked:
+                    con.execute("DELETE FROM entity_aliases WHERE name_core = ?", (core,))
+                    print(f"  [registry] correction: dropped learned link '{core}' (blocked)")
+                elif hit and hit.get("rule") == "override" and hit["ticker"] != ticker:
+                    con.execute("UPDATE entity_aliases SET ticker = ?, company = ? WHERE name_core = ?",
+                                (hit["ticker"], hit["name"], core))
+                    print(f"  [registry] correction: learned link '{core}' {ticker} -> {hit['ticker']}")
             rows = con.execute("SELECT key, source, ticker, matched_as, amount "
                                "FROM registry_shadow_alerts").fetchall()
             for key, source, ticker, as_name, amount in rows:
@@ -332,7 +341,8 @@ def weekly_review(days: int = 7) -> tuple:
     lines = ["Companies outside our hand-picked list, recognised automatically from the SEC list "
              "of all companies on NYSE, Nasdaq and OTC. Please check that each company name below "
              f"really belongs to the stock it was linked to. {sent_note}", ""]
-    lines.append(f"Alerts for these companies, last {days} days: {len(shadow)}")
+    lines.append(f"Alerts for these companies, last {days} days: {len(shadow)}"
+                 + (" (showing the latest 25)" if len(shadow) > 25 else ""))
     for fired, src, tkr, comp, as_name, rule, tier, amt, ratio in shadow[-25:]:
         lines.append(f"  {fired[:10]} {src:<11} [{tkr}] {comp[:30]}  ${float(amt or 0):,.0f} "
                      f"{float(ratio or 0):.2f}% {tier}")
@@ -341,8 +351,10 @@ def weekly_review(days: int = 7) -> tuple:
     lines.append("")
     lines.append(f"New links 'subsidiary name -> listed parent company' learned this week: "
                  f"{len(aliases)} (total {total_aliases})")
-    for core, tkr, comp, n in aliases[:20]:
+    for core, tkr, comp, n in aliases[:50]:
         lines.append(f"  {core[:45]:<45} -> {tkr} ({(comp or '')[:30]})")
+    if len(aliases) > 50:
+        lines.append(f"  ... and {len(aliases) - 50} more (showing the 50 seen most often)")
     lines += ["", "A wrong match? Tell Claude the name; it goes into registry_overrides.json."]
     subject = f"Registry review -- {len(shadow)} would-be alerts, {len(aliases)} new links"
     return subject, "\n".join(lines)
