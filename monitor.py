@@ -82,7 +82,8 @@ _REJECTED: Counter = Counter()
 _SCAN_ERROR: Optional[str] = None
 # Reasons that can legitimately cover a whole scan on a quiet day.
 # (A real scan on 2026-12-03: below_min_value 278, below_material_threshold 33.)
-_QUIET_DAY_REASONS = {"below_material_threshold", "cap_band_excluded", "below_min_value"}
+_QUIET_DAY_REASONS = {"below_material_threshold", "cap_band_excluded", "below_min_value",
+                      "already_alerted", "registry_not_sent"}
 _MIN_CANDIDATES_FOR_HEALTH_CHECK = 20
 
 
@@ -392,8 +393,13 @@ def run_once() -> None:
                 if new and registry.MODE == "notify" and registry.sendable(alert["registry"]):
                     alerts_mod.dispatch(alert)
                     fired += 1
+                else:
+                    _reject("already_alerted" if not new else "registry_not_sent")
                 continue
             if is_seen(key):
+                # Material, but alerted on an earlier run (7-day lookback):
+                # counted so candidates = rejections + alerts adds up.
+                _reject("already_alerted")
                 continue
             alerts_mod.dispatch(alert)
             record_alert(alert)
