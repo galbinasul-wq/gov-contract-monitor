@@ -264,7 +264,24 @@ _COLUMN_ALIASES: Dict[str, List[str]] = {
                             "assistance_transaction_unique_key",
                             "transaction_unique_id"],
     "modification_number": ["modification_number", "award_modification_amendment_number"],
+    # What kind of modification, the work period, and the award's totals
+    "action_type_code":   ["action_type_code"],
+    "action_type":        ["action_type_description", "action_type"],
+    "pop_start":          ["period_of_performance_start_date"],
+    "pop_end":            ["period_of_performance_current_end_date",
+                            "period_of_performance_potential_end_date"],
+    "ceiling":            ["potential_total_value_of_award", "current_total_value_of_award"],
+    "obligated_to_date":  ["total_dollars_obligated"],
+    "award_description":  ["prime_award_base_transaction_description", "award_description"],
 }
+
+
+def _money(raw: Dict[str, str], key: str) -> float:
+    s = _lookup(raw, key).strip()
+    try:
+        return float(s.replace(",", "")) if s else 0.0
+    except ValueError:
+        return 0.0
 
 
 def _canonical_tx_id(raw: Dict[str, str]) -> str:
@@ -330,6 +347,13 @@ def iter_csv_transactions(csv_path: str) -> Iterator[Dict[str, Any]]:
                 "award_type":       _lookup(raw, "award_type"),
                 "transaction_id":   _canonical_tx_id(raw),
                 "modification_number": _lookup(raw, "modification_number"),
+                "action_type_code": _lookup(raw, "action_type_code"),
+                "action_type":      _lookup(raw, "action_type"),
+                "pop_start":        _lookup(raw, "pop_start"),
+                "pop_end":          _lookup(raw, "pop_end"),
+                "ceiling":          _money(raw, "ceiling"),
+                "obligated_to_date": _money(raw, "obligated_to_date"),
+                "award_description": _lookup(raw, "award_description"),
                 "source":           "usaspending bulk download",
             }
 
