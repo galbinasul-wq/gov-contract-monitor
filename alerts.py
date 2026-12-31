@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import smtplib
 import sys
 from email.message import EmailMessage
@@ -178,26 +179,95 @@ def _registry_note(alert: dict) -> str:
     )
 
 
+# FPDS action type codes for contract modifications -> (short label, meaning)
+_USA_KIND = {
+    "C": ("funding mod", "money added to work already under contract; usually routine"),
+    "G": ("option exercised", "the government used an option already in the contract; planned in advance"),
+    "B": ("add-on", "extra work within the scope of the existing contract"),
+    "A": ("add-on", "additional work added to the existing contract"),
+    "D": ("change order", "a change to the existing contract's work"),
+    "L": ("change order", "final terms agreed for an earlier change"),
+    "H": ("definitization", "final price for work already under way"),
+}
+
+
+def usaspending_kind(alert: dict) -> tuple:
+    """(short label, meaning) for a USAspending transaction: a new award or
+    which kind of modification. Used in the subject and the message."""
+    mod = (alert.get("modification_number") or "").strip().upper()
+    code = (alert.get("action_type_code") or "").strip().upper()[:1]
+    text = (alert.get("action_type") or "").upper()
+    desc = (alert.get("description") or "").upper()
+    if mod in ("", "0", "00", "000", "-NONE-") and not code:
+        return ("new award", "a newly awarded contract")
+    if code in _USA_KIND:
+        return _USA_KIND[code]
+    for word, key in (("FUNDING", "C"), ("OPTION", "G"), ("SUPPLEMENTAL", "B"),
+                      ("CHANGE ORDER", "D"), ("DEFINITIZ", "H")):
+        if word in text:
+            return _USA_KIND[key]
+    if re.search(r"INCREASE[A-Z ]{0,20}FUNDING|INCREMENTAL(LY)? FUND|ADD(ING)? FUNDS", desc):
+        return _USA_KIND["C"]
+    if re.search(r"EXERCISE[A-Z ]{0,30}OPTION", desc):
+        return _USA_KIND["G"]
+    return ("modification", "a change to an existing contract")
+
+
+def _desc_amount_note(alert: dict) -> str:
+    """When the description names a different 'by $X' amount than the
+    obligation USAspending recorded, show both instead of leaving it unexplained."""
+    m = re.search(r"\bBY\s+\$\s?([\d,]+(?:\.\d+)?)", (alert.get("description") or "").upper())
+    if not m:
+        return ""
+    stated = float(m.group(1).replace(",", ""))
+    recorded = float(alert.get("modification_amount") or 0)
+    if not recorded or abs(stated - recorded) / recorded < 0.01:
+        return ""
+    return (f"  Note:               the description says ${stated:,.0f}; USAspending records "
+            f"${recorded:,.0f} as this modification's obligation; the ratio uses the recorded "
+            f"figure (USAspending does not say why the two differ)\n")
+
+
+def _cut(text: str, limit: int) -> str:
+    text = " ".join((text or "").split())
+    if len(text) <= limit:
+        return text
+    return text[:limit].rsplit(" ", 1)[0] + " ..."
+
+
 def format_message(alert: dict) -> str:
     tier = alert.get("tier") or "Regular"
     emoji = alert.get("tier_emoji") or "🟢"
-    return _registry_note(alert) + (
-        f"{emoji} {tier.upper()} CONTRACT  [{alert['ticker']}]  {alert['company']}\n"
-        f"  Recipient on file:  {alert['recipient_name']}\n"
-        f"  Modification date:  {alert['action_date']}   "
-            f"(mod #{alert.get('modification_number') or '-'}, "
-            f"type: {alert.get('action_type') or '-'})\n"
-        f"  New obligation:     ${alert['modification_amount']:>15,.0f}   "
-            f"<-- this modification's actual $\n"
-        f"  Total award value:  ${alert['total_award_amount']:>15,.0f}   "
-            f"(cumulative across all mods)\n"
-        f"  Market cap:         ${alert['market_cap']:>15,.0f}   ({alert['cap_band']}-cap)\n"
-        f"  Material ratio:     {alert['ratio_pct']:.2f}% of market cap  [{tier} tier]\n"
-        f"  Awarding agency:    {alert['agency']}  /  {alert['sub_agency']}\n"
-        f"  Period of perf:     {alert['start_date']} -> {alert['end_date']}\n"
-        f"  Description:        {(alert['description'] or '')[:240]}\n"
-        f"  Award URL:          {_award_url(alert['award_id'])}"
-    )
+    kind, meaning = usaspending_kind(alert)
+    agency = alert.get("agency") or ""
+    sub = alert.get("sub_agency") or ""
+    agency_line = agency if not sub or sub.upper() == agency.upper() else f"{agency}  /  {sub}"
+    lines = [
+        f"{emoji} {tier.upper()} -- {kind.upper()}  [{alert['ticker']}]  {alert['company']}",
+        f"  What it is:         {meaning}",
+        f"  Recipient on file:  {alert['recipient_name']}",
+        f"  Date:               {alert['action_date']}   (mod #{alert.get('modification_number') or '-'}"
+        + (f", {alert['action_type'].lower()}" if alert.get("action_type") else "") + ")",
+        f"  This obligation:    ${alert['modification_amount']:>15,.0f}   <-- money added by this action",
+    ]
+    if alert.get("obligated_to_date"):
+        lines.append(f"  Obligated to date:  ${alert['obligated_to_date']:>15,.0f}   (all actions on this contract)")
+    ceiling = alert.get("ceiling") or 0
+    if ceiling:
+        lines.append(f"  Contract ceiling:   ${ceiling:>15,.0f}   (maximum incl. all options, not money paid)")
+    lines += [
+        f"  Market cap:         ${alert['market_cap']:>15,.0f}   ({alert['cap_band']}-cap)",
+        f"  Material ratio:     {alert['ratio_pct']:.2f}% of market cap  [{tier} tier]",
+        f"  Awarding agency:    {agency_line}",
+    ]
+    if alert.get("start_date") or alert.get("end_date"):
+        lines.append(f"  Period of work:     {alert.get('start_date') or '?'} -> {alert.get('end_date') or '?'}")
+    base = alert.get("award_description") or ""
+    if base and base.strip().upper() != (alert.get("description") or "").strip().upper():
+        lines.append(f"  Contract is for:    {_cut(base, 300)}")
+    lines.append(f"  This action:        {_cut(alert.get('description') or '', 500)}")
+    note = _desc_amount_note(alert)
+    return _registry_note(alert) + "\n".join(lines) + "\n" + note + f"  Award URL:          {_award_url(alert['award_id'])}"
 
 
 # ---------- sinks ----------
@@ -245,7 +315,7 @@ def send_email(alert: dict) -> None:
         msg["Subject"] = (
             ("🔎 NEW COMPANY " if alert.get("registry") else "")
             + f"{emoji} [{tier}] [{alert['ticker']}] "
-            f"${alert['modification_amount']:,.0f} new "
+            f"${alert['modification_amount'] / 1e6:,.1f}M {usaspending_kind(alert)[0]} "
             f"({alert['ratio_pct']:.1f}% of market cap)"
         )
         msg["From"] = CONFIG.email_from or CONFIG.email_username

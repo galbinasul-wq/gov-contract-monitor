@@ -191,6 +191,7 @@ def evaluate_award(award: Dict[str, Any], days_back: int) -> List[Dict[str, Any]
             "recipient_name": recipient,
             "modification_amount": tx_amount,           # actual new $ in this mod
             "total_award_amount": cumulative_amount,    # cumulative for context
+            "obligated_to_date": cumulative_amount,
             "market_cap": market_cap,
             "cap_band": band,
             "ratio_pct": ratio * 100,
@@ -264,9 +265,13 @@ def _evaluate_bulk_transaction(tx: Dict[str, Any], company: Dict[str, Any]) -> L
         "description": tx.get("Description") or "",
         "action_date": tx.get("action_date") or "",
         "modification_number": tx.get("modification_number") or "",
-        "action_type": "",
-        "start_date": "",
-        "end_date": "",
+        "action_type": tx.get("action_type") or "",
+        "action_type_code": tx.get("action_type_code") or "",
+        "start_date": tx.get("pop_start") or "",
+        "end_date": tx.get("pop_end") or "",
+        "ceiling": float(tx.get("ceiling") or 0),
+        "obligated_to_date": float(tx.get("obligated_to_date") or 0),
+        "award_description": tx.get("award_description") or "",
         "award_id": award_id,
         "transaction_id": transaction_id,
     }]
